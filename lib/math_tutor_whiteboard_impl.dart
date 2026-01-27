@@ -862,6 +862,7 @@ class _WhiteBoardState extends State<_WhiteBoard> {
           transformationController: transformationController,
           builder: (BuildContext context, Quad viewport) {
             return Listener(
+              behavior: HitTestBehavior.opaque,
               onPointerDown: (event) {
                 if (widget.drawable) {
                   widget.controller.addPointer(
@@ -967,8 +968,10 @@ class _WhiteBoardState extends State<_WhiteBoard> {
                                       ? cachedStrokesImage
                                       : null)),
                           size: actualSize,
-                          child: Container(
-                            color: Colors.transparent,
+                          child: IgnorePointer(
+                            child: Container(
+                              color: Colors.transparent,
+                            ),
                           ),
                         );
                       },
