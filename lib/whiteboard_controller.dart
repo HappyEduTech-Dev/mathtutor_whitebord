@@ -26,6 +26,10 @@ class WhiteboardController extends ChangeNotifier {
 
   bool isStylusMode = false;
 
+  /// 현재 그리기를 시작한 포인터 ID. 다중 터치/손바닥 시 잔상 방지를 위해
+  /// 이 포인터가 내려갔을 때만 스트로크를 종료한다.
+  int? activeDrawingPointerId;
+
   void addPointer(
       {required int pointer, required PointerDeviceKind deviceKind}) {
     if (deviceKind == PointerDeviceKind.stylus ||
@@ -42,6 +46,9 @@ class WhiteboardController extends ChangeNotifier {
     pointers.add((pointer, deviceKind));
     if (pointers.where((element) => element.$2 == deviceKind).length > 1) {
       isInMultiplePointers = true;
+    } else if (pointers.length == 1) {
+      // 단일 포인터일 때만 이 포인터를 "그리기 담당"으로 설정 (잔상 방지)
+      activeDrawingPointerId = pointer;
     }
   }
 
@@ -49,13 +56,22 @@ class WhiteboardController extends ChangeNotifier {
     pointers = [];
     isInMultiplePointers = false;
     isStylusMode = false;
+    activeDrawingPointerId = null;
   }
 
   void popPointer(
       {required int pointer, required PointerDeviceKind deviceKind}) {
+    final wasActiveDrawing = pointer == activeDrawingPointerId;
     pointers.removeWhere(
         (element) => element.$1 == pointer && element.$2 == deviceKind);
-    if (pointers.isEmpty) {
+    if (wasActiveDrawing) {
+      activeDrawingPointerId = null;
+    }
+    // 손바닥이 여러 터치로 인식되든 상관없이, 포인터가 1개만 남으면 그걸 그리기 담당으로 설정
+    if (pointers.length == 1) {
+      activeDrawingPointerId = pointers.single.$1;
+    } else if (pointers.isEmpty) {
+      activeDrawingPointerId = null;
       isInMultiplePointers = false;
     }
     if (pointers.any((element) =>

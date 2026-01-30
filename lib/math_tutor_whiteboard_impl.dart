@@ -872,6 +872,10 @@ class _WhiteBoardState extends State<_WhiteBoard> {
                   if (panMode) {
                     return;
                   }
+                  // 다중 터치/손바닥 시 잔상 방지: 그리기를 시작한 포인터가 하나일 때만 스트로크 시작
+                  final isActiveDrawingPointer =
+                      widget.controller.activeDrawingPointerId == event.pointer;
+                  if (!isActiveDrawingPointer) return;
                   if (!widget.controller.isStylusMode) {
                     widget.onStartDrawing();
                   } else {
@@ -887,6 +891,12 @@ class _WhiteBoardState extends State<_WhiteBoard> {
                   if (panMode || widget.controller.isInMultiplePointers) {
                     return;
                   }
+                  // 포인터가 1개일 때만 그리기, 그 1개가 이벤트 발신 포인터인지 확인
+                  final pointers = widget.controller.pointers;
+                  if (pointers.length != 1 ||
+                      pointers.single.$1 != event.pointer) {
+                    return;
+                  }
                   if (!widget.controller.isStylusMode) {
                     widget.onDrawing(event);
                   } else {
@@ -897,13 +907,37 @@ class _WhiteBoardState extends State<_WhiteBoard> {
                   }
                 }
               },
+              onPointerCancel: (event) {
+                if (widget.drawable) {
+                  widget.controller.popPointer(
+                      pointer: event.pointer, deviceKind: event.kind);
+                  if (panMode) return;
+                  // 취소로 포인터가 1개만 남으면 남은 포인터로 그리기 시작 (손바닥 취소 후 손가락 그리기)
+                  if (widget.controller.pointers.length == 1 &&
+                      widget.controller.activeDrawingPointerId != null) {
+                    widget.onStartDrawing();
+                  }
+                }
+              },
               onPointerUp: (event) {
                 if (widget.drawable) {
+                  final wasActiveDrawingPointer =
+                      widget.controller.activeDrawingPointerId == event.pointer;
                   widget.controller.popPointer(
                       pointer: event.pointer, deviceKind: event.kind);
                   if (panMode) {
                     return;
                   }
+                  // 포인터가 1개만 남으면 → 남은 포인터를 그리기 담당으로 쓰고 새 스트로크 시작
+                  // (손바닥이 여러 터치로 인식돼도, 마지막으로 남은 손가락이 그릴 수 있도록)
+                  if (widget.controller.pointers.length == 1 &&
+                      widget.controller.activeDrawingPointerId != null) {
+                    widget.onStartDrawing();
+                    return;
+                  }
+                  // 스트로크를 시작한 포인터가 뗄 때만 종료 (다중 터치 시 빈 스트로크/잔상 방지)
+                  if (!wasActiveDrawingPointer) return;
+
                   if (!widget.controller.isStylusMode) {
                     widget.onEndDrawing(event);
                     // 지우개 모드가 아닐 때만 완성된 스트로크를 이미지로 변환
