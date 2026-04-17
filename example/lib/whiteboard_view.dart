@@ -80,6 +80,7 @@ class _WhiteboardViewState extends State<WhiteboardView> {
           await service.joinRoom(widget.hostID != widget.me.id, widget.me);
         } catch (e, stackTrace) {
           log(e.toString(), stackTrace: stackTrace);
+          if (!mounted) return;
           Navigator.of(context).pop();
         }
       })();
@@ -99,6 +100,7 @@ class _WhiteboardViewState extends State<WhiteboardView> {
               return;
             }
             controller.addUser(event.user);
+            if (!mounted) return;
             showDialog(
               context: context,
               builder: (context) {
@@ -115,6 +117,7 @@ class _WhiteboardViewState extends State<WhiteboardView> {
             );
           } else {
             controller.removeUser(event.user);
+            if (!mounted) return;
             showDialog(
               context: context,
               builder: (context) {
@@ -181,7 +184,8 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                     ],
                   ),
                 );
-                if (result == true && mounted) {
+                if (!context.mounted) return;
+                if (result == true) {
                   Navigator.of(context).pop();
                 }
               },
@@ -214,10 +218,9 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                       );
                       if (result == true) {
                         await controller.stopRecording();
-                        if (mounted) {
-                          Navigator.of(context)
-                              .pop(File(controller.recordingPath!));
-                        }
+                        if (!context.mounted) return;
+                        Navigator.of(context)
+                            .pop(File(controller.recordingPath!));
                       } else {
                         await controller.resumeRecording();
                       }
@@ -232,7 +235,6 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                     break;
                   case RecordingState.error:
                     break;
-                  default:
                 }
               },
             )
@@ -243,6 +245,7 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                     isConnected) {
                   inputStream?.listen((event) {
                     if (event is DrawingPermissionRequest) {
+                      if (!context.mounted) return;
                       showDialog(
                         context: context,
                         builder: (context) {
@@ -270,6 +273,7 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                           widget.hostID != widget.me.id &&
                           event.userID == widget.me.id) {
                         if (event.drawing!) {
+                          if (!context.mounted) return;
                           showDialog(
                               context: context,
                               builder: (context) {
@@ -286,6 +290,7 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                                 );
                               });
                         } else {
+                          if (!context.mounted) return;
                           showDialog(
                               context: context,
                               builder: (context) {
@@ -306,6 +311,7 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                     } else if (event is DrawingPermissionTryGranting) {
                       // Host is trying to grant drawing permission to a user
                       // Would you accept it?
+                      if (!context.mounted) return;
                       showDialog(
                         context: context,
                         builder: (context) {
@@ -411,13 +417,11 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                           ],
                         ),
                       );
+                      if (!context.mounted) return;
                       if (result == true) {
                         service.leaveRoom();
                         controller.stopRecording();
-
-                        if (mounted) {
-                          Navigator.pop(context);
-                        }
+                        Navigator.pop(context);
                       } else {
                         if (controller.recordingState ==
                             RecordingState.paused) {
@@ -451,12 +455,12 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                               ],
                             ),
                           );
+                          if (!context.mounted) return;
                           if (result == true) {
                             await controller.stopRecording();
-                            if (mounted) {
-                              Navigator.of(context)
-                                  .pop(File(controller.recordingPath!));
-                            }
+                            if (!context.mounted) return;
+                            Navigator.of(context)
+                                .pop(File(controller.recordingPath!));
                           } else {
                             controller.resumeRecording();
                           }
@@ -468,7 +472,6 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                           break;
                         case RecordingState.error:
                           break;
-                        default:
                       }
                     },
                   );
@@ -483,7 +486,7 @@ class _WhiteboardViewState extends State<WhiteboardView> {
 
   void _controllerListener() {}
 
-  startService() async {
+  Future<void> startService() async {
     const androidConfig = FlutterBackgroundAndroidConfig(
       notificationTitle: '매쓰튜터 개발용 화면 공유',
       notificationText: '라이브 화면을 공유 중입니다.',
@@ -497,7 +500,7 @@ class _WhiteboardViewState extends State<WhiteboardView> {
     }
   }
 
-  endService() async {
+  Future<void> endService() async {
     final result = await FlutterBackground.disableBackgroundExecution();
     if (!result) {
       throw Exception('Background execution not disabled');

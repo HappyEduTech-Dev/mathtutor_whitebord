@@ -16,7 +16,7 @@ class MathTutorAPIClientImpl {
 }
 
 class Response {
-  final data;
+  final List<Map<String, dynamic>> data;
 
   Response(this.data);
 }

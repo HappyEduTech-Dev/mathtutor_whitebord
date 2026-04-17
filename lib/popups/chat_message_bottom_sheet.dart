@@ -112,7 +112,7 @@ class _ChatMessageBottomSheetState
     );
   }
 
-  void _onSubmitted(value) {
+  void _onSubmitted(String value) {
     widget.onSend(value);
     textEditingController.clear();
     Future.delayed(

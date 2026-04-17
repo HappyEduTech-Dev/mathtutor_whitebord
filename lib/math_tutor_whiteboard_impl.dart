@@ -397,11 +397,11 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
     }
   }
 
-  void _onEndDrawing(event) {
+  void _onEndDrawing(PointerUpEvent event) {
     _draw(event);
   }
 
-  void _onDrawing(event) {
+  void _onDrawing(PointerMoveEvent event) {
     _draw(event);
   }
 
@@ -1274,7 +1274,7 @@ class _WhiteBoardState extends State<_WhiteBoard> {
         final strokePaint = Paint()
           ..color = stroke.first.penType != PenType.highlighter
               ? stroke.first.color
-              : stroke.first.color.withOpacity(0.5)
+              : stroke.first.color.withValues(alpha: 0.5)
           ..strokeCap = stroke.first.penType == PenType.pen
               ? StrokeCap.round
               : StrokeCap.square
@@ -1469,7 +1469,7 @@ class _WhiteboardPainter extends CustomPainter {
         final paint = Paint()
           ..color = stroke.first.penType != PenType.highlighter
               ? stroke.first.color
-              : stroke.first.color.withOpacity(0.5)
+              : stroke.first.color.withValues(alpha: 0.5)
           ..strokeCap = stroke.first.penType == PenType.pen
               ? StrokeCap.round
               : StrokeCap.square

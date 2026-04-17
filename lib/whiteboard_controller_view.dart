@@ -253,22 +253,19 @@ class _WhiteboardControllerState
   StatelessWidget _toolButtonBuilder() {
     switch (widget.penType) {
       case PenType.highlighter:
-        return Icon(FontAwesomeIcons.highlighter,
+        return FaIcon(FontAwesomeIcons.highlighter,
             color: widget.selectedColor, size: 20);
       case PenType.pen:
-        return Icon(FontAwesomeIcons.pen,
+        return FaIcon(FontAwesomeIcons.pen,
             color: widget.selectedColor, size: 20);
       case PenType.strokeEraser:
-        return const Icon(
+        return const FaIcon(
           FontAwesomeIcons.eraser,
           size: 20,
         );
       case PenType.penEraser:
         return SvgPicture.asset('assets/eraser.svg',
             package: 'math_tutor_whiteboard');
-      default:
-        return Icon(FontAwesomeIcons.pen,
-            color: widget.selectedColor, size: 20);
     }
   }
 
@@ -311,11 +308,8 @@ class _WhiteboardControllerState
     await showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (c) => ProviderScope(
-        parent: ProviderScope.containerOf(context),
-        child: ChatMessageBottomSheet(
-          onSend: widget.onSendChatMessage,
-        ),
+      builder: (c) => ChatMessageBottomSheet(
+        onSend: widget.onSendChatMessage,
       ),
       isScrollControlled: true,
     );

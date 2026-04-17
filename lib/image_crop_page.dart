@@ -89,7 +89,7 @@ class _ImageCropPage extends State<ImageCropPage> {
     );
   }
 
-  _onOk() async {
+  Future<void> _onOk() async {
     if (controller != null) {
       final navigator = Navigator.of(context);
       ui.Image croppedImage =

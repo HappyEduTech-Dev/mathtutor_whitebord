@@ -162,7 +162,7 @@ class _CameraCapturePage extends State<CameraCapturePage> {
     );
   }
 
-  _onShot() async {
+  Future<void> _onShot() async {
     try {
       final navigator = Navigator.of(context);
       await _initializeControllerFuture;

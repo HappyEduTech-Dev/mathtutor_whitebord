@@ -3,9 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:math_tutor_whiteboard/types/types.dart';
 
-class ChatMessageStateNotifier extends StateNotifier<ChatState> {
-  ChatMessageStateNotifier()
-      : super(const ChatState(seeingChat: false, messages: []));
+class ChatMessageNotifier extends Notifier<ChatState> {
+  @override
+  ChatState build() => const ChatState(seeingChat: false, messages: []);
 
   void addMessage(WhiteboardChatMessage message) {
     state = state.copyWith(
@@ -30,8 +30,8 @@ class ChatMessageStateNotifier extends StateNotifier<ChatState> {
 }
 
 final chatMessageStateProvider =
-    AutoDisposeStateNotifierProvider<ChatMessageStateNotifier, ChatState>(
-        (ref) => ChatMessageStateNotifier());
+    NotifierProvider.autoDispose<ChatMessageNotifier, ChatState>(
+        ChatMessageNotifier.new);
 
 class ChatState extends Equatable {
   final List<WhiteboardChatMessage> messages;

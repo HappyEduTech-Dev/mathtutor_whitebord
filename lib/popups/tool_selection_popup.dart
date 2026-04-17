@@ -57,7 +57,7 @@ class _ToolSelectionPopupState extends State<ToolSelectionPopup> {
                 borderRadius: BorderRadius.circular(10),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.5),
+                    color: Colors.black.withValues(alpha: 0.5),
                     spreadRadius: 1,
                     blurRadius: 5,
                     offset: const Offset(0, 3), // changes position of shadow
@@ -85,7 +85,7 @@ class _ToolSelectionPopupState extends State<ToolSelectionPopup> {
                               widget.onToolChanged(_tool);
                             });
                           },
-                          child: const Icon(FontAwesomeIcons.pen, size: 20)),
+                          child: const FaIcon(FontAwesomeIcons.pen, size: 20)),
                       _PopupButton(
                           onPressed: () {
                             setState(() {
@@ -94,7 +94,7 @@ class _ToolSelectionPopupState extends State<ToolSelectionPopup> {
                             });
                           },
                           selected: _tool == PenType.highlighter,
-                          child: const Icon(FontAwesomeIcons.highlighter,
+                          child: const FaIcon(FontAwesomeIcons.highlighter,
                               size: 20)),
                       _PopupButton(
                           onPressed: () {
@@ -104,7 +104,7 @@ class _ToolSelectionPopupState extends State<ToolSelectionPopup> {
                             });
                           },
                           selected: _tool == PenType.strokeEraser,
-                          child: const Icon(FontAwesomeIcons.eraser, size: 20)),
+                          child: const FaIcon(FontAwesomeIcons.eraser, size: 20)),
                       _PopupButton(
                         onPressed: () {
                           setState(() {

@@ -33,7 +33,7 @@ class DrawingData extends Equatable {
       'point': point.toMap(),
       'penType': penType.toMap(),
       'strokeWidth': strokeWidth,
-      'color': color.value,
+      'color': color.toARGB32(),
       'userID': userID,
     };
   }
@@ -370,8 +370,8 @@ class ViewportChangeEvent extends Equatable {
 
     // Create a scaling matrix
     return Matrix4.identity()
-      ..translate(newTx, newTy)
-      ..scale(ex);
+      ..translateByDouble(newTx, newTy, 0, 1)
+      ..scaleByDouble(ex, ex, 1, 1);
   }
 
   factory ViewportChangeEvent.fromMap(Map map) {

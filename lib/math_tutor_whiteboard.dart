@@ -1,5 +1,3 @@
-library math_tutor_whiteboard;
-
 import 'dart:async';
 import 'dart:io';
 
