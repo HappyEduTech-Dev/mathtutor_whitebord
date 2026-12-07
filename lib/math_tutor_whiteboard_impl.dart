@@ -604,13 +604,7 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
               userID: widget.me.id,
             ),
           );
-          log('Drawn: ${BroadcastPaintData(
-            drawingData: userDrawingData[widget.me.id]!.last.last,
-            boardSize: boardSize,
-            command: BroadcastCommand.draw,
-            limitCursor: userLimitCursor[widget.me.id]!,
-            userID: widget.me.id,
-          ).toString()}');
+          // [SMOOTH-INK-20261208-01] 펜 좌표마다 전체 기록을 문자열로 만들던 로그를 없앤다(펜 입력 지연 원인).
         }
       },
     );
@@ -749,6 +743,21 @@ class _WhiteBoardState extends State<_WhiteBoard> {
   Map<String, int> pendingCacheLimitCursor =
       {}; // 이미지 변환 중인 limitCursor 추적 (사용자별)
   Size? _whiteboardSize; // 화이트보드의 실제 크기 저장
+  Timer? _strokeCacheTimer;
+  /// 캐시를 비울 때마다 올린다. 비우기 전에 시작한 이미지 변환 결과는 버린다(되돌린 획이 다시 보이는 것 방지).
+  int _cacheGeneration = 0;
+
+  /// [SMOOTH-INK-20261208-01] 획을 하나 끝낼 때마다 판 전체를 이미지로 다시 만들면, 빠르게 이어 쓰는 동안
+  /// 그 작업이 다음 획의 펜 입력과 겹쳐 좌표가 빠졌다(글자가 꺾임). 펜을 잠시 멈췄을 때 한 번만 만든다.
+  /// 그 사이 새 획은 기존 캐시 위에 실시간으로 그려지므로 화면에서 사라지지 않는다.
+  static const Duration _strokeCacheIdle = Duration(milliseconds: 350);
+  void _scheduleStrokeCache() {
+    _strokeCacheTimer?.cancel();
+    _strokeCacheTimer = Timer(_strokeCacheIdle, () {
+      if (!mounted) return;
+      _cacheCompletedStrokes();
+    });
+  }
 
   @override
   void initState() {
@@ -780,6 +789,7 @@ class _WhiteBoardState extends State<_WhiteBoard> {
 
   @override
   void dispose() {
+    _strokeCacheTimer?.cancel();
     cachedStrokesImage?.dispose();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: [
       SystemUiOverlay.top,
@@ -945,8 +955,7 @@ class _WhiteBoardState extends State<_WhiteBoard> {
                     if (widget.penType != PenType.penEraser &&
                         widget.penType != PenType.strokeEraser) {
                       // 이미지 변환 시작 전에 pendingCacheLimitCursor 설정
-                      _prepareCacheForStrokes();
-                      _cacheCompletedStrokes();
+                      _scheduleStrokeCache();
                     }
                   } else {
                     if (event.kind == PointerDeviceKind.invertedStylus ||
@@ -957,8 +966,7 @@ class _WhiteBoardState extends State<_WhiteBoard> {
                       if (widget.penType != PenType.penEraser &&
                           widget.penType != PenType.strokeEraser) {
                         // 이미지 변환 시작 전에 pendingCacheLimitCursor 설정
-                        _prepareCacheForStrokes();
-                        _cacheCompletedStrokes();
+                        _scheduleStrokeCache();
                       }
                     }
                   }
@@ -1069,10 +1077,9 @@ class _WhiteBoardState extends State<_WhiteBoard> {
         // 1. 캐시된 이미지가 없거나 유효하지 않으면 모든 스트로크 반환
         // 2. pendingCache가 있으면 그것과 endIndex 중 더 큰 값 사용
         // 3. 그 외의 경우 endIndex까지의 스트로크 반환
-        final effectiveStartIndex =
-            (hasValidCachedImage && pendingCache == null)
-                ? startIndex
-                : 0; // 이미지가 없으면 처음부터 모든 스트로크 반환
+        // [SMOOTH-INK-20261208-01] 새 캐시 이미지를 만드는 동안에도 기존 이미지는 유효하다(교체 뒤에만 해제한다).
+        // 예전엔 변환 중이면 처음부터 모든 획을 매 화면 다시 계산해, 쓸수록 판서가 느려졌다.
+        final effectiveStartIndex = hasValidCachedImage ? startIndex : 0;
 
         final effectiveEndIndex =
             (pendingCache != null && pendingCache > endIndex)
@@ -1171,12 +1178,16 @@ class _WhiteBoardState extends State<_WhiteBoard> {
   /// 이렇게 하면 많은 스트로크가 있어도 성능 저하를 방지할 수 있습니다.
   Future<void> _cacheCompletedStrokes() async {
     if (!mounted || _whiteboardSize == null) return;
+    final generation = _cacheGeneration;
 
     // CustomPaint의 실제 크기 사용
     final size = _whiteboardSize!;
 
     // 모든 사용자의 완성된 스트로크 데이터 준비
     final Map<String, List<List<DrawingData>>> completedStrokes = {};
+    // [SMOOTH-INK-20261208-01] 이 이미지에 실제로 담는 획 범위. 변환 중에 새 획이 생겨도 그 획을 '캐시됨'으로
+    // 잘못 표시하지 않는다(예전엔 변환이 끝난 시점의 커서로 표시해 그 사이 쓴 획이 다음 캐시 전까지 사라졌다).
+    final Map<String, int> capturedLimit = {};
     bool hasNewStrokes = false;
 
     for (final entry in widget.userDrawingData.entries) {
@@ -1184,6 +1195,7 @@ class _WhiteBoardState extends State<_WhiteBoard> {
       final lastCached = lastCachedLimitCursor[userID] ?? 0;
       final currentLimit = widget.userLimitCursor[userID] ?? 0;
 
+      capturedLimit[userID] = currentLimit;
       if (currentLimit > lastCached) {
         hasNewStrokes = true;
         // 완성된 스트로크만 가져오기 (마지막 캐시 이후 ~ 현재 limitCursor 이전)
@@ -1234,6 +1246,16 @@ class _WhiteBoardState extends State<_WhiteBoard> {
         devicePixelRatio.isInfinite) {
       devicePixelRatio = 1.0;
     }
+
+    // [SMOOTH-INK-20261208-01] 판서판은 화면 높이의 4배다. 기기 배율 그대로 만들면 세로가 1만 px 를 넘어
+    // 많은 안드로이드 GPU 의 텍스처 한계(8192)를 넘고 이미지 변환이 실패한다. 실패하면 캐시가 영영 없어
+    // 매 화면 모든 획을 처음부터 다시 계산했다. 한계 안으로 배율을 낮춘다(선명도 차이는 미미).
+    const maxTextureSide = 8192.0;
+    devicePixelRatio = [
+      devicePixelRatio,
+      maxTextureSide / size.width,
+      maxTextureSide / size.height,
+    ].reduce(min);
 
     final imageWidth = (size.width * devicePixelRatio).toInt();
     final imageHeight = (size.height * devicePixelRatio).toInt();
@@ -1351,7 +1373,7 @@ class _WhiteBoardState extends State<_WhiteBoard> {
       picture.dispose();
 
       // 이미지 변환 후에도 위젯이 여전히 마운트되어 있는지 확인
-      if (!mounted) {
+      if (!mounted || generation != _cacheGeneration) {
         image.dispose();
         return;
       }
@@ -1365,7 +1387,7 @@ class _WhiteBoardState extends State<_WhiteBoard> {
       // 이미지 변환이 완료되었으므로 pendingCacheLimitCursor도 업데이트
       for (final entry in widget.userDrawingData.entries) {
         final userID = entry.key;
-        final currentLimit = widget.userLimitCursor[userID] ?? 0;
+        final currentLimit = capturedLimit[userID] ?? lastCachedLimitCursor[userID] ?? 0;
         lastCachedLimitCursor[userID] = currentLimit;
         // 이미지 변환이 완료되었으므로 pendingCacheLimitCursor 제거
         pendingCacheLimitCursor.remove(userID);
@@ -1392,6 +1414,8 @@ class _WhiteBoardState extends State<_WhiteBoard> {
 
   /// Undo/Redo 시 캐시를 재생성합니다.
   void _invalidateCache() {
+    _cacheGeneration++;
+    _strokeCacheTimer?.cancel();
     cachedStrokesImage?.dispose();
     cachedStrokesImage = null;
     lastCachedLimitCursor.clear();
