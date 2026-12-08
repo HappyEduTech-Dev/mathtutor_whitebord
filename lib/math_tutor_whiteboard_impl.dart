@@ -764,6 +764,10 @@ class _WhiteBoardState extends State<_WhiteBoard> {
     _strokeCacheTimer = Timer(_strokeCacheIdle, _runStrokeCacheWhenIdle);
   }
 
+  /// 컨트롤러가 실제로 추적 중인 포인터(같은 id·장치 종류)인지. 펜 우선 필터로 등록되지 않은 터치는 false.
+  bool _isTrackedPointer(PointerEvent event) => widget.controller.pointers
+      .any((p) => p.$1 == event.pointer && p.$2 == event.kind);
+
   void _runStrokeCacheWhenIdle() {
     if (!mounted) return;
     if (widget.controller.pointers.isNotEmpty) {
@@ -933,6 +937,9 @@ class _WhiteBoardState extends State<_WhiteBoard> {
               },
               onPointerCancel: (event) {
                 if (widget.drawable) {
+                  // [IGNORE-UNTRACKED-UP-20261208-01] 펜 우선 필터로 무시된 손바닥(또는 펜이 닿을 때 빠진 손가락)의
+                  // 취소가 '포인터 하나 남음' 분기에 닿아 쓰던 펜 획을 둘로 나누지 않게 한다.
+                  if (!_isTrackedPointer(event)) return;
                   widget.controller.popPointer(
                       pointer: event.pointer, deviceKind: event.kind);
                   if (panMode) return;
@@ -945,6 +952,9 @@ class _WhiteBoardState extends State<_WhiteBoard> {
               },
               onPointerUp: (event) {
                 if (widget.drawable) {
+                  // [IGNORE-UNTRACKED-UP-20261208-01] 2026-12-08 GPT 대조 검토: 무시된 손바닥의 해제가
+                  // '포인터 하나 남음' 분기로 새 획을 시작해 펜 획이 나뉘던 경로를 막는다.
+                  if (!_isTrackedPointer(event)) return;
                   final wasActiveDrawingPointer =
                       widget.controller.activeDrawingPointerId == event.pointer;
                   widget.controller.popPointer(
