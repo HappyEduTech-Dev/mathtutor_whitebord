@@ -16,8 +16,7 @@ import 'package:math_tutor_whiteboard/states/chat_message_state.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:perfect_freehand/perfect_freehand.dart';
 import 'change_notifier_builder.dart';
-import 'stroke_smoothing.dart';
-import 'dart:math' as math;
+import 'ink_rendering.dart';
 import 'types/types.dart';
 import 'whiteboard_controller.dart';
 import 'whiteboard_controller_view.dart';
@@ -367,6 +366,9 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
                 transformationController: transformationController,
                 onDrawing: _onDrawing,
                 onEndDrawing: _onEndDrawing,
+                onCommitDrawing: _onCommitDrawing,
+                localUserId: widget.me.id,
+                localOnly: widget.inputStream == null,
                 userDrawingData: userDrawingData,
                 userLimitCursor: userLimitCursor,
                 onViewportChange: _onViewportChange,
@@ -376,7 +378,6 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
                 isSpannable:
                     widget.enabledFeatures.contains(WhiteboardFeature.span),
                 penType: penType,
-                onInvalidateCache: _onInvalidateCache,
               ),
             )
           ],
@@ -385,26 +386,29 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
     );
   }
 
-  void _onStartDrawing() {
+  // Store the actual pointer-down sample. Rebuild controls only on
+  // stroke boundaries; normal pointer moves repaint the ink layer.
+  void _onStartDrawing(PointerEvent? event) {
     if (penType != PenType.strokeEraser) {
-      // If there is redo data, delete all of them and start from there
-      if (userLimitCursor[widget.me.id]! <
-          userDrawingData[widget.me.id]!.length) {
-        userDrawingData[widget.me.id]!.removeRange(
-            userLimitCursor[widget.me.id]!,
-            userDrawingData[widget.me.id]!.length);
+      final cursor = userLimitCursor[widget.me.id]!;
+      final strokes = userDrawingData[widget.me.id]!;
+      if (cursor < strokes.length) {
+        strokes.removeRange(cursor, strokes.length);
+        userDeletedStrokes[widget.me.id]!.removeWhere((k, _) => k > cursor);
       }
-      userDrawingData[widget.me.id]!.add([]);
-      userLimitCursor[widget.me.id] = userLimitCursor[widget.me.id]! + 1;
+      strokes.add([]);
+      userLimitCursor[widget.me.id] = cursor + 1;
     }
+    setState(() {});
+    if (event != null) _draw(event);
   }
 
-  void _onEndDrawing(PointerUpEvent event) {
-    _draw(event);
-  }
+  void _onEndDrawing(PointerUpEvent event) => _draw(event);
 
-  void _onDrawing(PointerMoveEvent event) {
-    _draw(event);
+  void _onDrawing(PointerMoveEvent event) => _draw(event);
+
+  void _onCommitDrawing() {
+    if (mounted) setState(() {});
   }
 
   void _onTapClear() {
@@ -455,8 +459,7 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
       penType = PenType.penEraser;
       log('eraser selected');
     });
-    // 지우개 모드로 전환 시 캐시를 무효화하여 모든 스트로크를 다시 그리도록 함
-    _onInvalidateCache();
+    // Recompose the vector layer when switching tools.
   }
 
   void _onTapStrokeEraswer() {
@@ -464,18 +467,12 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
       penType = PenType.strokeEraser;
       log('stroke eraser selected');
     });
-    // 지우개 모드로 전환 시 캐시를 무효화하여 모든 스트로크를 다시 그리도록 함
-    _onInvalidateCache();
+    // Recompose the vector layer when switching tools.
   }
 
   // _WhiteBoardState의 캐시를 무효화하기 위한 GlobalKey 사용
   final GlobalKey<_WhiteBoardState> _whiteBoardKey =
       GlobalKey<_WhiteBoardState>();
-
-  void _onInvalidateCache() {
-    // _WhiteBoardState의 캐시를 무효화
-    _whiteBoardKey.currentState?.invalidateCache();
-  }
 
   void _onPenSelected(PenType type) {
     setState(() {
@@ -516,8 +513,7 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
   }
 
   void _draw(PointerEvent event) {
-    setState(
-      () {
+    void appendOrErase() {
         if (penType == PenType.penEraser) {
           // 펜 지우개 모드일 때에는 그냥 투명색으로 똑같이 그려줍니다.
           userDrawingData[widget.me.id]!.last.add(DrawingData(
@@ -606,10 +602,15 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
               userID: widget.me.id,
             ),
           );
-          // [SMOOTH-INK-20261208-01] 펜 좌표마다 전체 기록을 문자열로 만들던 로그를 없앤다(펜 입력 지연 원인).
         }
-      },
-    );
+    }
+    if (penType == PenType.strokeEraser || widget.inputStream != null) {
+      // Structural deletion/live mode retains the existing update contract.
+      setState(appendOrErase);
+    } else {
+      appendOrErase();
+      _whiteBoardKey.currentState?.onInkChanged();
+    }
   }
 
   Future<void> _onLoadImage(ui.Image uiImage) async {
@@ -701,9 +702,12 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
 }
 
 class _WhiteBoard extends StatefulWidget {
-  final void Function() onStartDrawing;
+  final void Function(PointerEvent? event) onStartDrawing;
   final void Function(PointerMoveEvent event) onDrawing;
   final void Function(PointerUpEvent event) onEndDrawing;
+  final VoidCallback onCommitDrawing;
+  final String localUserId;
+  final bool localOnly;
   final void Function(Matrix4 data) onViewportChange;
   final ui.Image? backgroundImage;
   final Map<String, List<List<DrawingData>>> userDrawingData;
@@ -714,23 +718,26 @@ class _WhiteBoard extends StatefulWidget {
   final bool isSpannable;
   final WhiteboardController controller;
   final PenType penType;
-  final VoidCallback? onInvalidateCache;
-  const _WhiteBoard(
-      {super.key,
-      required this.onStartDrawing,
-      required this.onDrawing,
-      required this.onEndDrawing,
-      this.backgroundImage,
-      required this.userDrawingData,
-      required this.userLimitCursor,
-      required this.userDeletedStrokes,
-      required this.onViewportChange,
-      required this.transformationController,
-      required this.drawable,
-      required this.isSpannable,
-      required this.controller,
-      required this.penType,
-      this.onInvalidateCache});
+
+  const _WhiteBoard({
+    super.key,
+    required this.onStartDrawing,
+    required this.onDrawing,
+    required this.onEndDrawing,
+    required this.onCommitDrawing,
+    required this.localUserId,
+    required this.localOnly,
+    this.backgroundImage,
+    required this.userDrawingData,
+    required this.userLimitCursor,
+    required this.userDeletedStrokes,
+    required this.onViewportChange,
+    required this.transformationController,
+    required this.drawable,
+    required this.isSpannable,
+    required this.controller,
+    required this.penType,
+  });
 
   @override
   State<_WhiteBoard> createState() => _WhiteBoardState();
@@ -739,774 +746,215 @@ class _WhiteBoard extends StatefulWidget {
 class _WhiteBoardState extends State<_WhiteBoard> {
   bool panMode = false;
   late final TransformationController transformationController;
-  ui.Image? cachedStrokesImage; // 완성된 스트로크를 이미지로 캐싱
-  Map<String, int> lastCachedLimitCursor =
-      {}; // 마지막으로 캐시된 limitCursor 추적 (사용자별)
-  Map<String, int> pendingCacheLimitCursor =
-      {}; // 이미지 변환 중인 limitCursor 추적 (사용자별)
-  Size? _whiteboardSize; // 화이트보드의 실제 크기 저장
-  Timer? _strokeCacheTimer;
-  /// 캐시를 비울 때마다 올린다. 비우기 전에 시작한 이미지 변환 결과는 버린다(되돌린 획이 다시 보이는 것 방지).
-  int _cacheGeneration = 0;
+  final ValueNotifier<int> _inkChanges = ValueNotifier(0);
+  final InkStrokePathCache _paths = InkStrokePathCache();
+  late final InkPictureCache _completed = InkPictureCache(_paths);
+  int? _drawingPointer;
 
-  /// [SMOOTH-INK-20261208-01] 획을 하나 끝낼 때마다 판 전체를 이미지로 다시 만들면, 빠르게 이어 쓰는 동안
-  /// 그 작업이 다음 획의 펜 입력과 겹쳐 좌표가 빠졌다(글자가 꺾임). 펜을 잠시 멈췄을 때 한 번만 만든다.
-  /// 그 사이 새 획은 기존 캐시 위에 실시간으로 그려지므로 화면에서 사라지지 않는다.
-  static const Duration _strokeCacheIdle = Duration(milliseconds: 350);
-  void _scheduleStrokeCache() {
-    _strokeCacheTimer?.cancel();
-    _strokeCacheTimer = Timer(_strokeCacheIdle, () {
-      if (!mounted) return;
-      _cacheCompletedStrokes();
-    });
+  void onInkChanged() {
+    if (mounted) _inkChanges.value++;
+  }
+
+  void _onTransform() {
+    if (panMode && widget.controller.pointers.isNotEmpty) {
+      widget.onViewportChange(transformationController.value);
+    }
   }
 
   @override
   void initState() {
-    transformationController = widget.transformationController;
-    transformationController.addListener(() {
-      if (panMode && widget.controller.pointers.isNotEmpty) {
-        log("View Point Changed:");
-        widget.onViewportChange(transformationController.value);
-      }
-    });
-    WidgetsBinding.instance.addPostFrameCallback((timeStamp) {
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: [
-        SystemUiOverlay.bottom, //This line is used for showing the bottom bar
-      ]);
-    });
     super.initState();
-  }
-
-  @override
-  void didUpdateWidget(_WhiteBoard oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    // 지우개 모드로 전환되면 캐시를 무효화
-    if (oldWidget.penType != widget.penType &&
-        (widget.penType == PenType.penEraser ||
-            widget.penType == PenType.strokeEraser)) {
-      _invalidateCache();
-    }
+    transformationController = widget.transformationController;
+    transformationController.addListener(_onTransform);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
+          overlays: [SystemUiOverlay.bottom]);
+    });
   }
 
   @override
   void dispose() {
-    _strokeCacheTimer?.cancel();
-    cachedStrokesImage?.dispose();
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: [
-      SystemUiOverlay.top,
-      SystemUiOverlay.bottom,
-    ]);
+    transformationController.removeListener(_onTransform);
+    _inkChanges.dispose();
+    _completed.dispose();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
+        overlays: [SystemUiOverlay.top, SystemUiOverlay.bottom]);
     super.dispose();
+  }
+
+  bool _allowed(PointerEvent event) =>
+      !widget.controller.isStylusMode ||
+      event.kind == PointerDeviceKind.stylus ||
+      event.kind == PointerDeviceKind.invertedStylus;
+
+  // The controller admits stylus input before touch input and rejects palms
+  // while a pen is down. Ignored touches must never change the active stroke,
+  // including when the platform later sends their up/cancel events.
+  bool _isTrackedPointer(PointerEvent event) =>
+      widget.controller.pointers.any((pointer) =>
+          pointer.$1 == event.pointer && pointer.$2 == event.kind);
+
+  void _commitStroke() {
+    if (_drawingPointer == null) return;
+    _drawingPointer = null;
+    widget.onCommitDrawing();
+  }
+
+  void _startStroke(PointerEvent event) {
+    if (_drawingPointer == event.pointer) return;
+    _commitStroke();
+    _drawingPointer = event.pointer;
+    widget.onStartDrawing(event);
+  }
+
+  void _pointerDown(PointerDownEvent event) {
+    if (!widget.drawable) return;
+    widget.controller.addPointer(pointer: event.pointer, deviceKind: event.kind);
+    if (!_isTrackedPointer(event) || !_allowed(event) || panMode) return;
+    if (widget.controller.isInMultiplePointers) {
+      // Two genuine drawing touches pause ink. Close the old stroke now so
+      // the remaining finger cannot connect across unrecorded navigation.
+      // A palm rejected above cannot commit or split a stylus stroke.
+      _commitStroke();
+      return;
+    }
+    if (widget.controller.activeDrawingPointerId != event.pointer) return;
+    _startStroke(event);
+  }
+
+  void _pointerMove(PointerMoveEvent event) {
+    if (!widget.drawable || panMode ||
+        !_isTrackedPointer(event) || widget.controller.isInMultiplePointers ||
+        !_allowed(event)) {
+      return;
+    }
+    final pointers = widget.controller.pointers;
+    if (pointers.length != 1 || pointers.single.$1 != event.pointer) return;
+    if (_drawingPointer != event.pointer) {
+      // Resume the remaining pointer at its first actual sample, not a
+      // phantom empty stroke when a second finger/palm is lifted.
+      _startStroke(event);
+      return;
+    }
+    widget.onDrawing(event);
+  }
+
+  void _pointerUp(PointerUpEvent event) {
+    if (!_isTrackedPointer(event)) return;
+    final owned = _drawingPointer == event.pointer;
+    if (owned && widget.drawable && !panMode &&
+        !widget.controller.isInMultiplePointers && _allowed(event)) {
+      widget.onEndDrawing(event);
+    }
+    widget.controller.popPointer(pointer: event.pointer, deviceKind: event.kind);
+    if (owned) _commitStroke();
+  }
+
+  void _pointerCancel(PointerCancelEvent event) {
+    if (!_isTrackedPointer(event)) return;
+    widget.controller.popPointer(pointer: event.pointer, deviceKind: event.kind);
+    if (_drawingPointer == event.pointer) _commitStroke();
+  }
+
+  List<DrawingData>? _activeStroke() {
+    if (_drawingPointer == null || widget.penType == PenType.strokeEraser) {
+      return null;
+    }
+    final strokes = widget.userDrawingData[widget.localUserId];
+    final cursor = widget.userLimitCursor[widget.localUserId] ?? 0;
+    if (strokes == null || cursor <= 0 || cursor > strokes.length) return null;
+    return strokes[cursor - 1];
+  }
+
+  Widget _inkCanvas(Size size) {
+    final visible = visibleInkStrokes(
+      widget.userDrawingData, widget.userLimitCursor, widget.userDeletedStrokes,
+    );
+    // A clear-blend eraser must composite against all prior ink. Live
+    // participants can append to remote strokes at any time; keep their
+    // drawing order intact with the combined vector layer.
+    final split = widget.localOnly && widget.userDrawingData.length == 1 &&
+        widget.penType != PenType.penEraser &&
+        widget.penType != PenType.strokeEraser;
+    final active = split ? _activeStroke() : null;
+    final completed = split
+        ? [for (final stroke in visible) if (!identical(stroke, active)) stroke]
+        : visible;
+
+    return IgnorePointer(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          RepaintBoundary(
+            child: CustomPaint(size: size,
+                painter: InkBackgroundPainter(widget.backgroundImage)),
+          ),
+          RepaintBoundary(
+            child: CustomPaint(
+              size: size,
+              isComplex: true,
+              willChange: !split,
+              painter: InkLayerPainter(
+                completed, _paths,
+                pictures: split ? _completed : null,
+                repaint: split ? null : _inkChanges,
+                alwaysRepaint: !split,
+              ),
+            ),
+          ),
+          if (split)
+            RepaintBoundary(
+              child: CustomPaint(
+                size: size, willChange: true,
+                painter: ActiveInkPainter(_activeStroke, _paths,
+                    repaint: _inkChanges),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    // 화이트보드 크기 계산 및 저장 (실제 렌더링 크기)
-    final whiteboardSize = Size(
-      MediaQuery.of(context).size.width,
-      MediaQuery.of(context).size.height * 4,
-    );
-    _whiteboardSize = whiteboardSize;
-
-    // Undo/Redo 시 캐시 무효화 체크
-    for (final entry in widget.userLimitCursor.entries) {
-      final userID = entry.key;
-      final currentLimit = entry.value;
-      final lastCached = lastCachedLimitCursor[userID] ?? 0;
-
-      // limitCursor가 감소하면 (Undo) 캐시를 무효화
-      if (currentLimit < lastCached) {
-        // 즉시 캐시를 무효화하여 dispose된 이미지가 paint에 전달되지 않도록 함
-        // addPostFrameCallback을 사용하여 build 메서드 완료 후 상태 업데이트
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) {
-            setState(() {
-              _invalidateCache();
-            });
-          }
-        });
-        break;
-      }
-    }
-
-    // Clear 시 캐시 무효화 체크
-    bool allEmpty = true;
-    for (final entry in widget.userDrawingData.entries) {
-      if (entry.value.isNotEmpty) {
-        allEmpty = false;
-        break;
-      }
-    }
-    if (allEmpty && cachedStrokesImage != null) {
-      // 즉시 캐시를 무효화하여 dispose된 이미지가 paint에 전달되지 않도록 함
-      // addPostFrameCallback을 사용하여 build 메서드 완료 후 상태 업데이트
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          setState(() {
-            _invalidateCache();
-          });
-        }
-      });
-    }
-
-    return LayoutBuilder(builder: (context, constraints) {
-      return Scaffold(
-        floatingActionButtonLocation: FloatingActionButtonLocation.startFloat,
-        floatingActionButton: widget.drawable && widget.isSpannable
-            ? FloatingActionButton.small(
-                onPressed: () {
-                  setState(() {
-                    panMode = !panMode;
-                  });
-                },
-                backgroundColor: Colors.black,
-                child: Center(
-                    child: Icon(
-                  !panMode ? Icons.pan_tool : Icons.edit,
-                  color: Colors.white,
-                )),
-              )
-            : null,
-        body: InteractiveViewer.builder(
-          panEnabled: panMode,
-          scaleEnabled: false,
-          transformationController: transformationController,
-          builder: (BuildContext context, Quad viewport) {
-            return Listener(
-              behavior: HitTestBehavior.opaque,
-              onPointerDown: (event) {
-                if (widget.drawable) {
-                  widget.controller.addPointer(
-                    pointer: event.pointer,
-                    deviceKind: event.kind,
-                  );
-                  if (panMode) {
-                    return;
-                  }
-                  // 다중 터치/손바닥 시 잔상 방지: 그리기를 시작한 포인터가 하나일 때만 스트로크 시작
-                  final isActiveDrawingPointer =
-                      widget.controller.activeDrawingPointerId == event.pointer;
-                  if (!isActiveDrawingPointer) return;
-                  if (!widget.controller.isStylusMode) {
-                    widget.onStartDrawing();
-                  } else {
-                    if (event.kind == PointerDeviceKind.invertedStylus ||
-                        event.kind == PointerDeviceKind.stylus) {
-                      widget.onStartDrawing();
-                    }
-                  }
-                }
+    final media = MediaQuery.sizeOf(context);
+    final boardSize = Size(media.width, media.height * 4);
+    return Scaffold(
+      floatingActionButtonLocation: FloatingActionButtonLocation.startFloat,
+      floatingActionButton: widget.drawable && widget.isSpannable
+          ? FloatingActionButton.small(
+              onPressed: () {
+                _commitStroke();
+                setState(() => panMode = !panMode);
               },
-              onPointerMove: (event) {
-                if (widget.drawable) {
-                  if (panMode || widget.controller.isInMultiplePointers) {
-                    return;
-                  }
-                  // 포인터가 1개일 때만 그리기, 그 1개가 이벤트 발신 포인터인지 확인
-                  final pointers = widget.controller.pointers;
-                  if (pointers.length != 1 ||
-                      pointers.single.$1 != event.pointer) {
-                    return;
-                  }
-                  if (!widget.controller.isStylusMode) {
-                    widget.onDrawing(event);
-                  } else {
-                    if (event.kind == PointerDeviceKind.invertedStylus ||
-                        event.kind == PointerDeviceKind.stylus) {
-                      widget.onDrawing(event);
-                    }
-                  }
-                }
-              },
-              onPointerCancel: (event) {
-                if (widget.drawable) {
-                  widget.controller.popPointer(
-                      pointer: event.pointer, deviceKind: event.kind);
-                  if (panMode) return;
-                  // 취소로 포인터가 1개만 남으면 남은 포인터로 그리기 시작 (손바닥 취소 후 손가락 그리기)
-                  if (widget.controller.pointers.length == 1 &&
-                      widget.controller.activeDrawingPointerId != null) {
-                    widget.onStartDrawing();
-                  }
-                }
-              },
-              onPointerUp: (event) {
-                if (widget.drawable) {
-                  final wasActiveDrawingPointer =
-                      widget.controller.activeDrawingPointerId == event.pointer;
-                  widget.controller.popPointer(
-                      pointer: event.pointer, deviceKind: event.kind);
-                  if (panMode) {
-                    return;
-                  }
-                  // 포인터가 1개만 남으면 → 남은 포인터를 그리기 담당으로 쓰고 새 스트로크 시작
-                  // (손바닥이 여러 터치로 인식돼도, 마지막으로 남은 손가락이 그릴 수 있도록)
-                  if (widget.controller.pointers.length == 1 &&
-                      widget.controller.activeDrawingPointerId != null) {
-                    widget.onStartDrawing();
-                    return;
-                  }
-                  // 스트로크를 시작한 포인터가 뗄 때만 종료 (다중 터치 시 빈 스트로크/잔상 방지)
-                  if (!wasActiveDrawingPointer) return;
-
-                  if (!widget.controller.isStylusMode) {
-                    widget.onEndDrawing(event);
-                    // 지우개 모드가 아닐 때만 완성된 스트로크를 이미지로 변환
-                    // 지우개 모드에서는 모든 스트로크를 실시간으로 그려야 하므로 캐싱하지 않음
-                    if (widget.penType != PenType.penEraser &&
-                        widget.penType != PenType.strokeEraser) {
-                      // 이미지 변환 시작 전에 pendingCacheLimitCursor 설정
-                      _scheduleStrokeCache();
-                    }
-                  } else {
-                    if (event.kind == PointerDeviceKind.invertedStylus ||
-                        event.kind == PointerDeviceKind.stylus) {
-                      widget.onEndDrawing(event);
-                      // 지우개 모드가 아닐 때만 완성된 스트로크를 이미지로 변환
-                      // 지우개 모드에서는 모든 스트로크를 실시간으로 그려야 하므로 캐싱하지 않음
-                      if (widget.penType != PenType.penEraser &&
-                          widget.penType != PenType.strokeEraser) {
-                        // 이미지 변환 시작 전에 pendingCacheLimitCursor 설정
-                        _scheduleStrokeCache();
-                      }
-                    }
-                  }
-                }
-              },
-              child: SizedBox(
-                height: MediaQuery.of(context).size.height * 4,
-                width: MediaQuery.of(context).size.width,
-                child: Stack(
-                  children: [
-                    Positioned.fill(child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        // 실제 렌더링 크기를 사용하여 이미지 생성 시 동일한 크기 사용
-                        final actualSize = Size(
-                          constraints.maxWidth,
-                          constraints.maxHeight,
-                        );
-                        // 첫 렌더링 시 또는 크기가 변경되었을 때만 업데이트
-                        if (_whiteboardSize == null ||
-                            (_whiteboardSize!.width != actualSize.width ||
-                                _whiteboardSize!.height != actualSize.height)) {
-                          WidgetsBinding.instance.addPostFrameCallback((_) {
-                            if (mounted) {
-                              _whiteboardSize = actualSize;
-                              // 크기가 변경되면 캐시 무효화
-                              _invalidateCache();
-                            }
-                          });
-                        }
-                        return CustomPaint(
-                          isComplex: true,
-                          foregroundPainter: _WhiteboardPainter(
-                              _makeRealDrawingData(),
-                              widget.backgroundImage,
-                              // 지우개 모드일 때는 캐시된 이미지를 사용하지 않음
-                              // 또한 이미지가 유효하지 않으면 null로 전달하여 스트로크를 그리도록 함
-                              (widget.penType == PenType.penEraser ||
-                                      widget.penType == PenType.strokeEraser)
-                                  ? null
-                                  : (_isImageValid(cachedStrokesImage)
-                                      ? cachedStrokesImage
-                                      : null)),
-                          size: actualSize,
-                          child: IgnorePointer(
-                            child: Container(
-                              color: Colors.transparent,
-                            ),
-                          ),
-                        );
-                      },
-                    ))
-                  ],
-                ),
+              backgroundColor: Colors.black,
+              child: Center(child: Icon(
+                !panMode ? Icons.pan_tool : Icons.edit, color: Colors.white,
+              )),
+            )
+          : null,
+      body: InteractiveViewer.builder(
+        panEnabled: panMode,
+        scaleEnabled: false,
+        transformationController: transformationController,
+        builder: (BuildContext context, Quad viewport) => Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: _pointerDown,
+          onPointerMove: _pointerMove,
+          onPointerUp: _pointerUp,
+          onPointerCancel: _pointerCancel,
+          child: SizedBox(
+            width: boardSize.width,
+            height: boardSize.height,
+            child: LayoutBuilder(
+              builder: (_, constraints) => _inkCanvas(
+                Size(constraints.maxWidth, constraints.maxHeight),
               ),
-            );
-          },
+            ),
+          ),
         ),
-      );
-    });
-  }
-
-  Map<String, List<List<DrawingData>>> _makeRealDrawingData() {
-    /// limitCursor 이전의 스트로크들만 그리되
-    /// limitCursor 이전의 key값이 [deletedStrokes]에 존재한다면
-    /// [deletedStrokes]의 value값에 해당하는 index를 지워줍니다.
-    /// 완성된 스트로크는 이미지로 캐싱되므로, 현재 그려지는 스트로크만 반환합니다.
-    /// 단, 지우개 모드일 때는 모든 스트로크를 반환하여 지우개가 작동할 수 있도록 합니다.
-    final Map<String, List<List<DrawingData>>> realDrawingData = {};
-
-    /// 유저 별로 그림을 따로 그려줍니다.
-    for (final drawingData in widget.userDrawingData.entries) {
-      /// 유저 ID를 먼저 가져옵니다.
-      final userID = drawingData.key;
-
-      // 지우개 모드일 때는 모든 스트로크를 반환
-      if (widget.penType == PenType.penEraser ||
-          widget.penType == PenType.strokeEraser) {
-        final allStrokes = List<List<DrawingData>>.from(widget
-            .userDrawingData[userID]!
-            .sublist(0, widget.userLimitCursor[userID]!));
-
-        // 삭제된 스트로크 처리
-        for (int i = 0; i < allStrokes.length; i++) {
-          for (final deleteStroke
-              in widget.userDeletedStrokes[userID]!.entries) {
-            if (deleteStroke.key <= widget.userLimitCursor[userID]!) {
-              final strokeIndex = deleteStroke.value;
-              if (strokeIndex == i) {
-                allStrokes[i] = [];
-              }
-            }
-          }
-        }
-        realDrawingData[userID] = allStrokes;
-      } else {
-        /// 완성된 스트로크는 이미지로 캐싱되므로,
-        /// 마지막으로 캐시된 limitCursor 이후의 스트로크만 반환합니다.
-        /// 단, 이미지 변환이 진행 중이거나 이미지가 유효하지 않은 경우에는
-        /// 해당 스트로크도 계속 반환하여 화면에 표시되도록 합니다.
-        final startIndex = lastCachedLimitCursor[userID] ?? 0;
-        final endIndex = widget.userLimitCursor[userID]!;
-        final pendingCache = pendingCacheLimitCursor[userID];
-
-        // 캐시된 이미지가 유효한지 확인
-        final hasValidCachedImage = _isImageValid(cachedStrokesImage);
-
-        // release 모드에서도 안정적으로 작동하도록:
-        // 1. 캐시된 이미지가 없거나 유효하지 않으면 모든 스트로크 반환
-        // 2. pendingCache가 있으면 그것과 endIndex 중 더 큰 값 사용
-        // 3. 그 외의 경우 endIndex까지의 스트로크 반환
-        // [SMOOTH-INK-20261208-01] 새 캐시 이미지를 만드는 동안에도 기존 이미지는 유효하다(교체 뒤에만 해제한다).
-        // 예전엔 변환 중이면 처음부터 모든 획을 매 화면 다시 계산해, 쓸수록 판서가 느려졌다.
-        final effectiveStartIndex = hasValidCachedImage ? startIndex : 0;
-
-        final effectiveEndIndex =
-            (pendingCache != null && pendingCache > endIndex)
-                ? pendingCache
-                : endIndex;
-
-        // effectiveStartIndex가 effectiveEndIndex보다 작으면 스트로크 반환
-        if (effectiveStartIndex < effectiveEndIndex) {
-          // 배열 범위 체크 추가 (release 모드에서 안전성 향상)
-          final dataLength = widget.userDrawingData[userID]!.length;
-          final safeEndIndex =
-              effectiveEndIndex > dataLength ? dataLength : effectiveEndIndex;
-
-          if (effectiveStartIndex < safeEndIndex) {
-            final currentStrokes = widget.userDrawingData[userID]!
-                .sublist(effectiveStartIndex, safeEndIndex);
-
-            // 삭제된 스트로크 처리
-            for (int i = 0; i < currentStrokes.length; i++) {
-              for (final deleteStroke
-                  in widget.userDeletedStrokes[userID]!.entries) {
-                if (deleteStroke.key <= widget.userLimitCursor[userID]!) {
-                  final strokeIndex = deleteStroke.value;
-                  if (strokeIndex >= effectiveStartIndex &&
-                      strokeIndex < safeEndIndex) {
-                    currentStrokes[strokeIndex - effectiveStartIndex] = [];
-                  }
-                }
-              }
-            }
-            realDrawingData[userID] = currentStrokes;
-          } else {
-            realDrawingData[userID] = [];
-          }
-        } else {
-          realDrawingData[userID] = [];
-        }
-      }
-    }
-    return realDrawingData;
-  }
-
-  /// 이미지가 유효한지 확인하는 헬퍼 메서드
-  /// dispose된 이미지는 paint할 수 없으므로 확인이 필요합니다.
-  /// release 모드에서도 작동하도록 width와 height를 확인합니다.
-  bool _isImageValid(ui.Image? image) {
-    if (image == null) return false;
-    try {
-      // release 모드에서도 작동하도록 width와 height를 확인
-      // dispose된 이미지는 width나 height 접근 시 예외가 발생할 수 있음
-      final width = image.width;
-      final height = image.height;
-      // width와 height가 유효한 값인지 확인 (0보다 크고 유한한 값)
-      return width > 0 && height > 0 && width.isFinite && height.isFinite;
-    } catch (e) {
-      // 예외가 발생하면 이미지가 dispose되었거나 유효하지 않음
-      return false;
-    }
-  }
-
-  /// 이미지 변환 시작 전에 pendingCacheLimitCursor를 설정합니다.
-  /// 이렇게 하면 이미지 변환이 완료되기 전까지 스트로크가 화면에 표시됩니다.
-  void _prepareCacheForStrokes() {
-    if (!mounted) return;
-
-    bool needsUpdate = false;
-    for (final entry in widget.userDrawingData.entries) {
-      final userID = entry.key;
-      final lastCached = lastCachedLimitCursor[userID] ?? 0;
-      final currentLimit = widget.userLimitCursor[userID] ?? 0;
-
-      if (currentLimit > lastCached) {
-        final currentPending = pendingCacheLimitCursor[userID];
-        // pendingCacheLimitCursor가 설정되지 않았거나 더 작은 값이면 업데이트
-        if (currentPending == null || currentPending < currentLimit) {
-          pendingCacheLimitCursor[userID] = currentLimit;
-          needsUpdate = true;
-        }
-      }
-    }
-
-    // setState를 호출하여 즉시 UI 업데이트
-    // release 모드에서도 작동하도록 WidgetsBinding.instance.addPostFrameCallback 사용
-    if (needsUpdate && mounted) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          setState(() {});
-        }
-      });
-      // 즉시 업데이트도 시도
-      setState(() {});
-    }
-  }
-
-  /// 완성된 스트로크를 이미지로 변환하여 캐싱합니다.
-  /// 이렇게 하면 많은 스트로크가 있어도 성능 저하를 방지할 수 있습니다.
-  Future<void> _cacheCompletedStrokes() async {
-    if (!mounted || _whiteboardSize == null) return;
-    final generation = _cacheGeneration;
-
-    // CustomPaint의 실제 크기 사용
-    final size = _whiteboardSize!;
-
-    // 모든 사용자의 완성된 스트로크 데이터 준비
-    final Map<String, List<List<DrawingData>>> completedStrokes = {};
-    // [SMOOTH-INK-20261208-01] 이 이미지에 실제로 담는 획 범위. 변환 중에 새 획이 생겨도 그 획을 '캐시됨'으로
-    // 잘못 표시하지 않는다(예전엔 변환이 끝난 시점의 커서로 표시해 그 사이 쓴 획이 다음 캐시 전까지 사라졌다).
-    final Map<String, int> capturedLimit = {};
-    bool hasNewStrokes = false;
-
-    for (final entry in widget.userDrawingData.entries) {
-      final userID = entry.key;
-      final lastCached = lastCachedLimitCursor[userID] ?? 0;
-      final currentLimit = widget.userLimitCursor[userID] ?? 0;
-
-      capturedLimit[userID] = currentLimit;
-      if (currentLimit > lastCached) {
-        hasNewStrokes = true;
-        // 완성된 스트로크만 가져오기 (마지막 캐시 이후 ~ 현재 limitCursor 이전)
-        final completed = entry.value.sublist(lastCached, currentLimit);
-
-        // 삭제된 스트로크 처리
-        final processedStrokes = <List<DrawingData>>[];
-        for (int i = 0; i < completed.length; i++) {
-          final strokeIndex = lastCached + i;
-          bool isDeleted = false;
-          for (final deleteStroke
-              in widget.userDeletedStrokes[userID]!.entries) {
-            if (deleteStroke.key <= currentLimit &&
-                deleteStroke.value == strokeIndex) {
-              isDeleted = true;
-              break;
-            }
-          }
-          if (!isDeleted) {
-            processedStrokes.add(completed[i]);
-          } else {
-            processedStrokes.add([]);
-          }
-        }
-        completedStrokes[userID] = processedStrokes;
-      }
-    }
-
-    if (!hasNewStrokes) {
-      return;
-    }
-
-    // devicePixelRatio를 고려하여 고해상도 이미지 생성
-    // release 모드에서도 안정적으로 작동하도록 MediaQuery 사용
-    // View.of(context)는 release 모드에서 불안정할 수 있으므로 MediaQuery 사용
-    double devicePixelRatio;
-    try {
-      // MediaQuery는 release 모드에서도 안정적으로 작동함
-      devicePixelRatio = MediaQuery.maybeOf(context)?.devicePixelRatio ?? 1.0;
-    } catch (e) {
-      // MediaQuery 접근 실패 시 기본값 사용
-      devicePixelRatio = 1.0;
-    }
-
-    // devicePixelRatio가 유효하지 않으면 기본값 사용
-    if (devicePixelRatio <= 0 ||
-        devicePixelRatio.isNaN ||
-        devicePixelRatio.isInfinite) {
-      devicePixelRatio = 1.0;
-    }
-
-    // [SMOOTH-INK-20261208-01] 판서판은 화면 높이의 4배다. 기기 배율 그대로 만들면 세로가 1만 px 를 넘어
-    // 많은 안드로이드 GPU 의 텍스처 한계(8192)를 넘고 이미지 변환이 실패한다. 실패하면 캐시가 영영 없어
-    // 매 화면 모든 획을 처음부터 다시 계산했다. 한계 안으로 배율을 낮춘다(선명도 차이는 미미).
-    const maxTextureSide = 8192.0;
-    devicePixelRatio = [
-      devicePixelRatio,
-      maxTextureSide / size.width,
-      maxTextureSide / size.height,
-    ].reduce(min);
-
-    final imageWidth = (size.width * devicePixelRatio).toInt();
-    final imageHeight = (size.height * devicePixelRatio).toInt();
-
-    // 이미지 크기가 유효한지 먼저 확인
-    if (imageWidth <= 0 || imageHeight <= 0) {
-      log('Invalid image size: $imageWidth x $imageHeight');
-      return;
-    }
-
-    // 이미지를 비동기로 생성
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder);
-
-    // 고해상도 캔버스로 스케일링
-    canvas.scale(devicePixelRatio, devicePixelRatio);
-
-    // 기존 캐시된 이미지가 있으면 먼저 그리기
-    // 이미지가 dispose되었는지 확인 후에만 paint
-    if (cachedStrokesImage != null && _isImageValid(cachedStrokesImage)) {
-      paintImage(
-        canvas: canvas,
-        rect: Offset.zero & size,
-        image: cachedStrokesImage!,
-        alignment: Alignment.topLeft,
-        fit: BoxFit.fill, // 전체 영역을 채우도록 수정
-        filterQuality: FilterQuality.none, // 선명도 유지
-      );
-    }
-
-    // 새로운 완성된 스트로크 그리기
-    canvas.saveLayer(Offset.zero & size, Paint());
-    for (final drawingData in completedStrokes.values) {
-      for (final stroke in drawingData) {
-        if (stroke.isEmpty) {
-          continue;
-        }
-        final strokePaint = Paint()
-          ..color = stroke.first.penType != PenType.highlighter
-              ? stroke.first.color
-              : stroke.first.color.withValues(alpha: 0.5)
-          ..strokeCap = stroke.first.penType == PenType.pen
-              ? StrokeCap.round
-              : StrokeCap.square
-          ..style = PaintingStyle.fill
-          ..strokeWidth = stroke.first.strokeWidth
-          ..isAntiAlias = true; // 안티앨리어싱으로 선명도 향상
-
-        if (stroke.first.penType == PenType.penEraser) {
-          strokePaint.blendMode = BlendMode.clear;
-          strokePaint.style = PaintingStyle.stroke;
-        }
-
-        // [SMOOTH-CURVE-20261208-01] 좌표 사이가 멀면 곡선 위의 점을 채운 뒤 외곽선을 만든다(폰 판서 꺾임).
-        final points = getStroke(
-          densifyStrokePoints(
-            stroke.map((e) => e.point).toList(),
-            spacing: math.max(1.5, stroke.first.strokeWidth * 0.75),
-          ),
-          options: StrokeOptions(
-            size: stroke.first.strokeWidth,
-            thinning: stroke.first.penType == PenType.pen ? 0.5 : 0.0,
-          ),
-        );
-        if (points.isEmpty) continue;
-        // [SMOOTH-CURVE-20261208-01] 외곽선 점들을 실제 곡선으로 잇는다(예전 코드는 제어점이 직선 위에 있어 꺾였다).
-        final path = strokeOutlinePath(
-          [for (final p in points) Offset(p.dx, p.dy)],
-          stroke.first.strokeWidth,
-        );
-        canvas.drawPath(path, strokePaint);
-      }
-    }
-    canvas.restore();
-
-    // 이미지로 변환 (고해상도)
-    final picture = recorder.endRecording();
-
-    // 비동기 이미지 변환 시 위젯이 dispose되었는지 확인
-    if (!mounted) {
-      picture.dispose();
-      return;
-    }
-
-    try {
-      final image = await picture.toImage(imageWidth, imageHeight);
-      picture.dispose();
-
-      // 이미지 변환 후에도 위젯이 여전히 마운트되어 있는지 확인
-      if (!mounted || generation != _cacheGeneration) {
-        image.dispose();
-        return;
-      }
-
-      // 기존 이미지 해제 및 새 이미지로 교체
-      final oldImage = cachedStrokesImage;
-      cachedStrokesImage = image;
-      oldImage?.dispose();
-
-      // 마지막 캐시된 limitCursor 업데이트
-      // 이미지 변환이 완료되었으므로 pendingCacheLimitCursor도 업데이트
-      for (final entry in widget.userDrawingData.entries) {
-        final userID = entry.key;
-        final currentLimit = capturedLimit[userID] ?? lastCachedLimitCursor[userID] ?? 0;
-        lastCachedLimitCursor[userID] = currentLimit;
-        // 이미지 변환이 완료되었으므로 pendingCacheLimitCursor 제거
-        pendingCacheLimitCursor.remove(userID);
-      }
-      // UI 업데이트를 위해 setState 호출
-      if (mounted) {
-        setState(() {});
-      }
-    } catch (e) {
-      // 이미지 변환 실패 시 에러 로깅 및 정리
-      picture.dispose();
-      log('Error converting strokes to image: $e');
-      // 이미지 변환 실패 시에도 pendingCacheLimitCursor 제거하여
-      // 스트로크가 계속 표시되도록 함
-      for (final entry in widget.userDrawingData.entries) {
-        final userID = entry.key;
-        pendingCacheLimitCursor.remove(userID);
-      }
-      if (mounted) {
-        setState(() {});
-      }
-    }
-  }
-
-  /// Undo/Redo 시 캐시를 재생성합니다.
-  void _invalidateCache() {
-    _cacheGeneration++;
-    _strokeCacheTimer?.cancel();
-    cachedStrokesImage?.dispose();
-    cachedStrokesImage = null;
-    lastCachedLimitCursor.clear();
-    pendingCacheLimitCursor.clear();
-  }
-
-  /// 외부에서 캐시를 무효화하기 위한 public 메서드
-  void invalidateCache() {
-    _invalidateCache();
-    if (mounted) {
-      setState(() {});
-    }
-  }
-}
-
-class _WhiteboardPainter extends CustomPainter {
-  final Map<String, List<List<DrawingData>>> userDrawingData;
-  final ui.Image? backgroundImage;
-  final ui.Image? cachedStrokesImage;
-
-  _WhiteboardPainter(this.userDrawingData,
-      [this.backgroundImage, this.cachedStrokesImage]);
-
-  /// 이미지가 유효한지 확인하는 헬퍼 메서드
-  /// dispose된 이미지는 paint할 수 없으므로 확인이 필요합니다.
-  /// release 모드에서도 작동하도록 width와 height를 확인합니다.
-  bool _isImageValid(ui.Image? image) {
-    if (image == null) return false;
-    try {
-      // release 모드에서도 작동하도록 width와 height를 확인
-      // dispose된 이미지는 width나 height 접근 시 예외가 발생할 수 있음
-      final width = image.width;
-      final height = image.height;
-      // width와 height가 유효한 값인지 확인 (0보다 크고 유한한 값)
-      return width > 0 && height > 0 && width.isFinite && height.isFinite;
-    } catch (e) {
-      // 예외가 발생하면 이미지가 dispose되었거나 유효하지 않음
-      return false;
-    }
-  }
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    // 배경 이미지 그리기
-    if (backgroundImage != null && _isImageValid(backgroundImage)) {
-      paintImage(
-        canvas: canvas,
-        rect: Offset.zero & size,
-        image: backgroundImage!,
-        alignment: Alignment.topLeft,
-        fit: BoxFit.fitWidth,
-      );
-    }
-
-    // 캐시된 완성된 스트로크 이미지 그리기
-    // 이미지가 dispose되었는지 확인 후에만 paint
-    if (cachedStrokesImage != null && _isImageValid(cachedStrokesImage)) {
-      paintImage(
-        canvas: canvas,
-        rect: Offset.zero & size,
-        image: cachedStrokesImage!,
-        alignment: Alignment.topLeft,
-        fit: BoxFit.fill, // 전체 영역을 채우도록 수정
-        filterQuality: FilterQuality.none, // 선명도 유지 (고해상도 이미지이므로)
-      );
-    }
-
-    // 현재 그려지는 스트로크만 실시간으로 그리기
-    canvas.saveLayer(Offset.zero & size, Paint());
-    for (final drawingData in userDrawingData.values) {
-      for (final stroke in drawingData) {
-        if (stroke.isEmpty) {
-          continue;
-        }
-        final paint = Paint()
-          ..color = stroke.first.penType != PenType.highlighter
-              ? stroke.first.color
-              : stroke.first.color.withValues(alpha: 0.5)
-          ..strokeCap = stroke.first.penType == PenType.pen
-              ? StrokeCap.round
-              : StrokeCap.square
-          ..style = PaintingStyle.fill
-          ..strokeWidth = stroke.first.strokeWidth
-          ..isAntiAlias = true; // 안티앨리어싱으로 선명도 향상
-
-        if (stroke.first.penType == PenType.penEraser) {
-          paint.blendMode = BlendMode.clear;
-          paint.style = PaintingStyle.stroke;
-        }
-
-        // [SMOOTH-CURVE-20261208-01] 좌표 사이가 멀면 곡선 위의 점을 채운 뒤 외곽선을 만든다(폰 판서 꺾임).
-        final points = getStroke(
-          densifyStrokePoints(
-            stroke.map((e) => e.point).toList(),
-            spacing: math.max(1.5, stroke.first.strokeWidth * 0.75),
-          ),
-          options: StrokeOptions(
-            size: stroke.first.strokeWidth,
-            thinning: stroke.first.penType == PenType.pen ? 0.5 : 0.0,
-          ),
-        );
-        // 외곽선이 비면 이 획만 건너뛴다(예전 코드는 return 으로 남은 획을 모두 그리지 않았다).
-        if (points.isEmpty) continue;
-        // [SMOOTH-CURVE-20261208-01] 외곽선 점들을 실제 곡선으로 잇는다.
-        final path = strokeOutlinePath(
-          [for (final p in points) Offset(p.dx, p.dy)],
-          stroke.first.strokeWidth,
-        );
-        canvas.drawPath(path, paint);
-      }
-    }
-
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(covariant _WhiteboardPainter oldDelegate) {
-    return true;
+      ),
+    );
   }
 }

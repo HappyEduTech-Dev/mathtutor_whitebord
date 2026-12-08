@@ -44,9 +44,8 @@ class WhiteboardController extends ChangeNotifier {
       return;
     }
     pointers.add((pointer, deviceKind));
-    if (pointers.where((element) => element.$2 == deviceKind).length > 1) {
-      isInMultiplePointers = true;
-    } else if (pointers.length == 1) {
+    isInMultiplePointers = pointers.length > 1;
+    if (pointers.length == 1) {
       // 단일 포인터일 때만 이 포인터를 "그리기 담당"으로 설정 (잔상 방지)
       activeDrawingPointerId = pointer;
     }
@@ -68,6 +67,7 @@ class WhiteboardController extends ChangeNotifier {
       activeDrawingPointerId = null;
     }
     // 손바닥이 여러 터치로 인식되든 상관없이, 포인터가 1개만 남으면 그걸 그리기 담당으로 설정
+    isInMultiplePointers = pointers.length > 1;
     if (pointers.length == 1) {
       activeDrawingPointerId = pointers.single.$1;
     } else if (pointers.isEmpty) {
