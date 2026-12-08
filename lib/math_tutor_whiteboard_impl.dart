@@ -753,12 +753,24 @@ class _WhiteBoardState extends State<_WhiteBoard> {
   /// 그 작업이 다음 획의 펜 입력과 겹쳐 좌표가 빠졌다(글자가 꺾임). 펜을 잠시 멈췄을 때 한 번만 만든다.
   /// 그 사이 새 획은 기존 캐시 위에 실시간으로 그려지므로 화면에서 사라지지 않는다.
   static const Duration _strokeCacheIdle = Duration(milliseconds: 350);
+
+  /// [CACHE-ACTIVE-STROKE-20261208-01] 2026-12-08 대표 보고(× 두 번째 획이 잘려 보이고 다시 써야 함):
+  /// 획을 끝내고 잠시 뒤 이미지로 굳힐 때, 그 사이 다음 획을 쓰기 시작했으면 '쓰는 중인 획'까지 반쯤 굳혀
+  /// 나머지가 화면에 그려지지 않았다. 펜을 뗀 순간의 커서까지만 굳히고, 화면에 펜이 닿아 있으면 미룬다.
+  Map<String, int> _penUpLimitCursor = {};
   void _scheduleStrokeCache() {
+    _penUpLimitCursor = Map<String, int>.of(widget.userLimitCursor);
     _strokeCacheTimer?.cancel();
-    _strokeCacheTimer = Timer(_strokeCacheIdle, () {
-      if (!mounted) return;
-      _cacheCompletedStrokes();
-    });
+    _strokeCacheTimer = Timer(_strokeCacheIdle, _runStrokeCacheWhenIdle);
+  }
+
+  void _runStrokeCacheWhenIdle() {
+    if (!mounted) return;
+    if (widget.controller.pointers.isNotEmpty) {
+      _strokeCacheTimer = Timer(_strokeCacheIdle, _runStrokeCacheWhenIdle);
+      return;
+    }
+    _cacheCompletedStrokes();
   }
 
   @override
@@ -1195,7 +1207,10 @@ class _WhiteBoardState extends State<_WhiteBoard> {
     for (final entry in widget.userDrawingData.entries) {
       final userID = entry.key;
       final lastCached = lastCachedLimitCursor[userID] ?? 0;
-      final currentLimit = widget.userLimitCursor[userID] ?? 0;
+      // [CACHE-ACTIVE-STROKE-20261208-01] 펜을 뗀 뒤 새로 시작한 획은 굳히지 않는다(실시간으로 계속 그린다).
+      final penUpLimit = _penUpLimitCursor[userID];
+      final cursorNow = widget.userLimitCursor[userID] ?? 0;
+      final currentLimit = penUpLimit == null ? cursorNow : math.min(cursorNow, penUpLimit);
 
       capturedLimit[userID] = currentLimit;
       if (currentLimit > lastCached) {
@@ -1394,6 +1409,7 @@ class _WhiteBoardState extends State<_WhiteBoard> {
     cachedStrokesImage = null;
     lastCachedLimitCursor.clear();
     pendingCacheLimitCursor.clear();
+    _penUpLimitCursor = {};
   }
 
   /// 외부에서 캐시를 무효화하기 위한 public 메서드
