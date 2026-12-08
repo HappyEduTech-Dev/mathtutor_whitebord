@@ -16,6 +16,8 @@ import 'package:math_tutor_whiteboard/states/chat_message_state.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:perfect_freehand/perfect_freehand.dart';
 import 'change_notifier_builder.dart';
+import 'stroke_smoothing.dart';
+import 'dart:math' as math;
 import 'types/types.dart';
 import 'whiteboard_controller.dart';
 import 'whiteboard_controller_view.dart';
@@ -1309,51 +1311,23 @@ class _WhiteBoardState extends State<_WhiteBoard> {
           strokePaint.style = PaintingStyle.stroke;
         }
 
+        // [SMOOTH-CURVE-20261208-01] 좌표 사이가 멀면 곡선 위의 점을 채운 뒤 외곽선을 만든다(폰 판서 꺾임).
         final points = getStroke(
-          stroke.map((e) => e.point).toList(),
+          densifyStrokePoints(
+            stroke.map((e) => e.point).toList(),
+            spacing: math.max(1.5, stroke.first.strokeWidth * 0.75),
+          ),
           options: StrokeOptions(
             size: stroke.first.strokeWidth,
             thinning: stroke.first.penType == PenType.pen ? 0.5 : 0.0,
           ),
         );
-        final path = Path();
-        if (points.isEmpty) {
-          continue;
-        } else if (points.length == 1) {
-          path.addOval(Rect.fromCircle(
-              center: Offset(points[0].dx, points[0].dy),
-              radius: stroke.first.strokeWidth));
-        } else {
-          // 부드러운 곡선을 위해 quadraticBezierTo 사용
-          path.moveTo(points[0].dx, points[0].dy);
-          if (points.length == 2) {
-            // 점이 2개만 있으면 직선으로 연결
-            path.lineTo(points[1].dx, points[1].dy);
-          } else {
-            // 3개 이상의 점이 있으면 곡선으로 연결
-            for (int i = 1; i < points.length; i++) {
-              if (i == 1) {
-                // 첫 번째 점은 직선으로
-                path.lineTo(points[i].dx, points[i].dy);
-              } else if (i < points.length - 1) {
-                // 중간 점들은 이전 점과 현재 점의 중점을 제어점으로 사용하여 부드러운 곡선 생성
-                final prev = points[i - 1];
-                final curr = points[i];
-                final controlX = (prev.dx + curr.dx) / 2;
-                final controlY = (prev.dy + curr.dy) / 2;
-                path.quadraticBezierTo(
-                  controlX,
-                  controlY,
-                  curr.dx,
-                  curr.dy,
-                );
-              } else {
-                // 마지막 점
-                path.lineTo(points[i].dx, points[i].dy);
-              }
-            }
-          }
-        }
+        if (points.isEmpty) continue;
+        // [SMOOTH-CURVE-20261208-01] 외곽선 점들을 실제 곡선으로 잇는다(예전 코드는 제어점이 직선 위에 있어 꺾였다).
+        final path = strokeOutlinePath(
+          [for (final p in points) Offset(p.dx, p.dy)],
+          stroke.first.strokeWidth,
+        );
         canvas.drawPath(path, strokePaint);
       }
     }
@@ -1506,52 +1480,25 @@ class _WhiteboardPainter extends CustomPainter {
           paint.style = PaintingStyle.stroke;
         }
 
+        // [SMOOTH-CURVE-20261208-01] 좌표 사이가 멀면 곡선 위의 점을 채운 뒤 외곽선을 만든다(폰 판서 꺾임).
         final points = getStroke(
-          stroke.map((e) => e.point).toList(),
+          densifyStrokePoints(
+            stroke.map((e) => e.point).toList(),
+            spacing: math.max(1.5, stroke.first.strokeWidth * 0.75),
+          ),
           options: StrokeOptions(
             size: stroke.first.strokeWidth,
             thinning: stroke.first.penType == PenType.pen ? 0.5 : 0.0,
           ),
         );
-        final path = Path();
-        if (points.isEmpty) {
-          return;
-        } else if (points.length == 1) {
-          path.addOval(Rect.fromCircle(
-              center: Offset(points[0].dx, points[0].dy),
-              radius: stroke.first.strokeWidth));
-        } else {
-          // 부드러운 곡선을 위해 quadraticBezierTo 사용
-          path.moveTo(points[0].dx, points[0].dy);
-          if (points.length == 2) {
-            // 점이 2개만 있으면 직선으로 연결
-            path.lineTo(points[1].dx, points[1].dy);
-          } else {
-            // 3개 이상의 점이 있으면 곡선으로 연결
-            for (int i = 1; i < points.length; i++) {
-              if (i == 1) {
-                // 첫 번째 점은 직선으로
-                path.lineTo(points[i].dx, points[i].dy);
-              } else if (i < points.length - 1) {
-                // 중간 점들은 이전 점과 현재 점의 중점을 제어점으로 사용하여 부드러운 곡선 생성
-                final prev = points[i - 1];
-                final curr = points[i];
-                final controlX = (prev.dx + curr.dx) / 2;
-                final controlY = (prev.dy + curr.dy) / 2;
-                path.quadraticBezierTo(
-                  controlX,
-                  controlY,
-                  curr.dx,
-                  curr.dy,
-                );
-              } else {
-                // 마지막 점
-                path.lineTo(points[i].dx, points[i].dy);
-              }
-            }
-          }
-          canvas.drawPath(path, paint);
-        }
+        // 외곽선이 비면 이 획만 건너뛴다(예전 코드는 return 으로 남은 획을 모두 그리지 않았다).
+        if (points.isEmpty) continue;
+        // [SMOOTH-CURVE-20261208-01] 외곽선 점들을 실제 곡선으로 잇는다.
+        final path = strokeOutlinePath(
+          [for (final p in points) Offset(p.dx, p.dy)],
+          stroke.first.strokeWidth,
+        );
+        canvas.drawPath(path, paint);
       }
     }
 
