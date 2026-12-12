@@ -7,6 +7,7 @@ import 'package:math_tutor_whiteboard/types/types.dart';
 class ToolSelectionPopup extends StatefulWidget {
   final PenType initialTool;
   final double initialWidth;
+  final double initialEraserWidth;
   final Color initialColor;
   final void Function(double width) onStrokeWidthChanged;
   final void Function(PenType tool) onToolChanged;
@@ -16,6 +17,7 @@ class ToolSelectionPopup extends StatefulWidget {
       {super.key,
       required this.initialTool,
       required this.initialWidth,
+      this.initialEraserWidth = 16,
       required this.onStrokeWidthChanged,
       required this.onToolChanged,
       required this.position,
@@ -28,19 +30,24 @@ class ToolSelectionPopup extends StatefulWidget {
 
 class _ToolSelectionPopupState extends State<ToolSelectionPopup> {
   PenType _tool = PenType.pen;
-  double _width = 5;
+  late double _inkWidth;
+  late double _eraserWidth;
+  bool get _erasing => _tool == PenType.penEraser;
+  double get _width => _erasing ? _eraserWidth : _inkWidth;
   Color _color = Colors.white;
 
   @override
   void initState() {
     _tool = widget.initialTool;
-    _width = widget.initialWidth;
+    _inkWidth = widget.initialWidth;
+    _eraserWidth = widget.initialEraserWidth;
     _color = widget.initialColor;
     super.initState();
   }
 
   @override
   Widget build(BuildContext context) {
+    final maxLeft = MediaQuery.sizeOf(context).width - 200;
     return Material(
       type: MaterialType.transparency,
       color: Colors.transparent,
@@ -49,7 +56,7 @@ class _ToolSelectionPopupState extends State<ToolSelectionPopup> {
           const ModalBarrier(),
           Positioned(
             top: widget.position.dy,
-            left: widget.position.dx,
+            left: maxLeft <= 0 ? 0 : widget.position.dx.clamp(0.0, maxLeft).toDouble(),
             child: Container(
               width: 200,
               decoration: BoxDecoration(
@@ -70,7 +77,7 @@ class _ToolSelectionPopupState extends State<ToolSelectionPopup> {
                   const SizedBox(
                     height: 16,
                   ),
-                  const Text('도구'),
+                  Text(_tool == PenType.strokeEraser ? '획 지우개' : '도구'),
                   const SizedBox(
                     height: 8,
                   ),
@@ -119,12 +126,20 @@ class _ToolSelectionPopupState extends State<ToolSelectionPopup> {
                     ],
                   ),
                   const Divider(thickness: 1.5, color: Colors.grey),
-                  const Text('굵기'),
+                  Text(_erasing ? '부분 지우개 크기' : '굵기'),
                   SizedBox(
                     height: 30,
                     child: Center(
-                      child:
-                          Container(height: _width, width: 150, color: _color),
+                      child: _erasing
+                          ? Container(
+                              width: _width,
+                              height: _width,
+                              decoration: const BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: Color(0xff135dd8),
+                              ),
+                            )
+                          : Container(height: _width, width: 150, color: _color),
                     ),
                   ),
                   Slider(
@@ -135,23 +150,29 @@ class _ToolSelectionPopupState extends State<ToolSelectionPopup> {
                     activeColor: const Color(0xff446d8c),
                     onChanged: (value) {
                       setState(() {
-                        _width = value;
+                        if (_erasing) {
+                          _eraserWidth = value;
+                        } else {
+                          _inkWidth = value;
+                        }
                         widget.onStrokeWidthChanged(value);
                       });
                     },
                   ),
-                  const SizedBox(height: 16),
-                  const Text('색상'),
-                  BlockPicker(
-                    pickerColor: _color,
-                    onColorChanged: (value) {
-                      setState(() {
-                        _color = value;
-                        widget.onColorChanged(value);
-                      });
-                    },
-                    useInShowDialog: false,
-                  )
+                  if (!_erasing) ...[
+                    const SizedBox(height: 16),
+                    const Text('색상'),
+                    BlockPicker(
+                      pickerColor: _color,
+                      onColorChanged: (value) {
+                        setState(() {
+                          _color = value;
+                          widget.onColorChanged(value);
+                        });
+                      },
+                      useInShowDialog: false,
+                    ),
+                  ],
                 ],
               ),
             ),
