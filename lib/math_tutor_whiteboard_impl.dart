@@ -236,14 +236,15 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
       /// 선을 지우는 동작을 합니다.
       /// 이 경우에는 drawingData가 null입니다.
       if (event.removeStrokeIndex != null) {
-        if (userDeletedStrokes[event.userID] == null) {
-          userDeletedStrokes[event.userID] = {};
-        }
+        // The sender sends the cursor *before* the erase action.
+        final id = event.userID;
+        final cursor = event.limitCursor;
+        if (cursor < 0 || cursor > userDrawingData[id]!.length) return;
         setState(() {
-          userDeletedStrokes[event.userID]![event.limitCursor] =
-              event.removeStrokeIndex!;
-          userLimitCursor[event.userID] = event.limitCursor;
-          userDrawingData[event.userID]!.add([]);
+          _discardRedo(id, cursor);
+          userDeletedStrokes[id]![cursor + 1] = event.removeStrokeIndex!;
+          userLimitCursor[id] = cursor + 1;
+          userDrawingData[id]!.add([]);
         });
       }
 
@@ -258,7 +259,9 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
         setState(() {
           if (event.limitCursor == userLimitCursor[event.userID]) {
             if (event.drawingData != null) {
-              userDrawingData[event.userID]!.last.add(
+              final slot = event.limitCursor - 1;
+              if (slot < 0 || slot >= userDrawingData[event.userID]!.length) return;
+              userDrawingData[event.userID]![slot].add(
                     event.drawingData!.copyWith(
                       point: event.drawingData!.point.copyWith(
                           x: event.drawingData!.point.x * widthCoefficient,
@@ -268,6 +271,9 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
                   );
             }
           } else {
+            if (event.drawingData != null && event.limitCursor > 0) {
+              _discardRedo(event.userID, event.limitCursor - 1);
+            }
             userLimitCursor[event.userID] = event.limitCursor;
             if (event.drawingData != null) {
               if (userDrawingData[event.userID]!.length <
@@ -389,17 +395,17 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
     );
   }
 
+  // Commit a new history branch only when the next action actually begins.
+  void _discardRedo(String id, int cursor) {
+    final history = userDrawingData[id]!;
+    if (cursor < 0 || cursor >= history.length) return;
+    history.removeRange(cursor, history.length);
+    userDeletedStrokes[id]!.removeWhere((key, _) => key > cursor);
+  }
+
   void _onStartDrawing([PointerDownEvent? down]) {
     if (penType != PenType.strokeEraser) {
-      // If there is redo data, delete all of them and start from there
-      if (userLimitCursor[widget.me.id]! <
-          userDrawingData[widget.me.id]!.length) {
-        userDrawingData[widget.me.id]!.removeRange(
-            userLimitCursor[widget.me.id]!,
-            userDrawingData[widget.me.id]!.length);
-      }
-      userDeletedStrokes[widget.me.id]!.removeWhere(
-          (cursor, _) => cursor > userLimitCursor[widget.me.id]!);
+      _discardRedo(widget.me.id, userLimitCursor[widget.me.id]!);
       userDrawingData[widget.me.id]!.add([]);
       userLimitCursor[widget.me.id] = userLimitCursor[widget.me.id]! + 1;
       // A quick swipe may have no move event. Include the initial contact.
@@ -557,51 +563,35 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
             ),
           );
         } else if (penType == PenType.strokeEraser) {
-          /// 선지우기 모드일 때에는 좌표가 해당 선을 스칠 때 선을 통째로 지웁니다.
-          /// 지우는 방식은 undo와 redo를 위해서 실제로 지우지 않습니다.
-          /// 대신 [deletedStrokes] 라는 [Map]에 key-value로 {지워진 cursor}-{지워진 stroke의 index}를 저장합니다.
-          /// 그리고 limitCursor의 정합성을 위해 [limitCursor]를 1 증가시키면서 drawingData에는 빈 스트로크를 채워줍니다.
-          /// 그러나 deletedStrokes에 이미 지워진 stroke의 index가 있으면 지우지 않습니다.
-          /// 또한 투명색은 펜 지우개 모드가 아니면 선택할 수가 없는 색상이므로
-          /// 투명색은 지우개 모드에서 그린 선으로 간주하고 지우지 않습니다.
-          for (int i = 0; i < userDrawingData[widget.me.id]!.length; i++) {
-            for (int j = 0; j < userDrawingData[widget.me.id]![i].length; j++) {
-              if (userDeletedStrokes[widget.me.id]!.containsValue(i) ||
-                  userDrawingData[widget.me.id]![i][j].color ==
-                      Colors.transparent) {
-                continue;
-              }
-              final distance = sqrt(pow(
-                      userDrawingData[widget.me.id]![i][j].point.x -
-                          event.localPosition.dx,
-                      2) +
-                  pow(
-                      userDrawingData[widget.me.id]![i][j].point.y -
-                          event.localPosition.dy,
-                      2));
-              if (distance < strokeWidth) {
-                widget.onOutput?.call(
-                  BroadcastPaintData(
-                    drawingData: null,
-                    command: BroadcastCommand.removeStroke,
-                    limitCursor: userLimitCursor[widget.me.id]!,
-                    userID: widget.me.id,
-                    boardSize: boardSize,
-                    removeStrokeIndex: i,
-                  ),
-                );
-
-                setState(
-                  () {
-                    userDrawingData[widget.me.id]!.add([]);
-                    userLimitCursor[widget.me.id] =
-                        userLimitCursor[widget.me.id]! + 1;
-                    userDeletedStrokes[widget.me.id]![
-                        userLimitCursor[widget.me.id]!] = i;
-                    log('Stroke Erased: $i, $userLimitCursor');
-                  },
-                );
-              }
+          final id = widget.me.id;
+          final limit = userLimitCursor[id]!;
+          final history = userDrawingData[id]!;
+          final hidden = {
+            for (final e in userDeletedStrokes[id]!.entries)
+              if (e.key <= limit) e.value,
+          };
+          for (int i = 0; i < limit && i < history.length; i++) {
+            final stroke = history[i];
+            if (stroke.isEmpty || hidden.contains(i) ||
+                stroke.first.penType == PenType.penEraser) continue;
+            for (final data in stroke) {
+              final dx = data.point.x - event.localPosition.dx;
+              final dy = data.point.y - event.localPosition.dy;
+              if (dx * dx + dy * dy >= strokeWidth * strokeWidth) continue;
+              final cursor = userLimitCursor[id]!;
+              _discardRedo(id, cursor);
+              history.add([]);
+              userLimitCursor[id] = cursor + 1;
+              userDeletedStrokes[id]![cursor + 1] = i;
+              widget.onOutput?.call(BroadcastPaintData(
+                drawingData: null,
+                command: BroadcastCommand.removeStroke,
+                limitCursor: cursor,
+                userID: id,
+                boardSize: boardSize,
+                removeStrokeIndex: i,
+              ));
+              break;
             }
           }
         } else {
