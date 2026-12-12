@@ -59,6 +59,8 @@ class MathTutorWhiteboardImpl extends ConsumerStatefulWidget {
 class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
   Map<String, List<List<DrawingData>>> userDrawingData = {};
   PenType penType = PenType.pen;
+  PenType _drawingTool = PenType.pen;
+  double _eraserWidth = 16;
   double strokeWidth = 2;
   Color color = Colors.black;
   Map<String, int> userLimitCursor = {};
@@ -340,6 +342,8 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
                           .contains(WhiteboardFeature.modifyPhoto),
                       onTapRedo: _onTapRedo,
                       penType: penType,
+                      drawingTool: _drawingTool,
+                      eraserWidth: _eraserWidth,
                       selectedColor: color,
                       isRedoable: userLimitCursor[widget.me.id]! <
                           userDrawingData[widget.me.id]!.length,
@@ -385,7 +389,7 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
     );
   }
 
-  void _onStartDrawing() {
+  void _onStartDrawing([PointerDownEvent? down]) {
     if (penType != PenType.strokeEraser) {
       // If there is redo data, delete all of them and start from there
       if (userLimitCursor[widget.me.id]! <
@@ -394,8 +398,12 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
             userLimitCursor[widget.me.id]!,
             userDrawingData[widget.me.id]!.length);
       }
+      userDeletedStrokes[widget.me.id]!.removeWhere(
+          (cursor, _) => cursor > userLimitCursor[widget.me.id]!);
       userDrawingData[widget.me.id]!.add([]);
       userLimitCursor[widget.me.id] = userLimitCursor[widget.me.id]! + 1;
+      // A quick swipe may have no move event. Include the initial contact.
+      if (penType == PenType.penEraser && down != null) _draw(down);
     }
   }
 
@@ -408,6 +416,7 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
   }
 
   void _onTapClear() {
+    _onInvalidateCache();
     setState(() {
       setState(() {
         userDrawingData[widget.me.id]!.clear();
@@ -425,6 +434,7 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
   }
 
   void _onReceiveClear(String userID) {
+    _onInvalidateCache();
     setState(() {
       userDrawingData[userID]?.clear();
       userDeletedStrokes[userID]?.clear();
@@ -435,6 +445,7 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
   void _onTapUndo() {
     setState(() {
       if (userLimitCursor[widget.me.id]! > 0) {
+        _onInvalidateCache();
         userLimitCursor[widget.me.id] = userLimitCursor[widget.me.id]! - 1;
         widget.onOutput?.call(
           BroadcastPaintData(
@@ -451,12 +462,8 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
   }
 
   void _onTapEraser() {
-    setState(() {
-      penType = PenType.penEraser;
-      log('eraser selected');
-    });
-    // 지우개 모드로 전환 시 캐시를 무효화하여 모든 스트로크를 다시 그리도록 함
-    _onInvalidateCache();
+    _onPenSelected(
+        penType == PenType.penEraser ? _drawingTool : PenType.penEraser);
   }
 
   void _onTapStrokeEraswer() {
@@ -479,6 +486,9 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
 
   void _onPenSelected(PenType type) {
     setState(() {
+      if (type == PenType.pen || type == PenType.highlighter) {
+        _drawingTool = type;
+      }
       penType = type;
       log('pen selected: $type');
     });
@@ -510,7 +520,11 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
 
   void _onStrokeWidthChanged(double strokeWidth) {
     setState(() {
-      this.strokeWidth = strokeWidth;
+      if (penType == PenType.penEraser) {
+        _eraserWidth = strokeWidth;
+      } else {
+        this.strokeWidth = strokeWidth;
+      }
       log('stroke width changed: $strokeWidth');
     });
   }
@@ -519,14 +533,20 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
     setState(
       () {
         if (penType == PenType.penEraser) {
-          // 펜 지우개 모드일 때에는 그냥 투명색으로 똑같이 그려줍니다.
+          // A stationary tap is one circle in both playback and grading.
+          final stroke = userDrawingData[widget.me.id]!.last;
+          if (stroke.isNotEmpty &&
+              stroke.last.point.x == event.localPosition.dx &&
+              stroke.last.point.y == event.localPosition.dy) {
+            return;
+          }
           userDrawingData[widget.me.id]!.last.add(DrawingData(
               point: PointVector(event.localPosition.dx, event.localPosition.dy,
                   event.pressure),
               color: Colors.transparent,
               userID: widget.me.id,
               penType: penType,
-              strokeWidth: strokeWidth));
+              strokeWidth: _eraserWidth));
           widget.onOutput?.call(
             BroadcastPaintData(
               drawingData: userDrawingData[widget.me.id]!.last.last,
@@ -701,7 +721,7 @@ class _MathTutorWhiteboardState extends ConsumerState<MathTutorWhiteboardImpl> {
 }
 
 class _WhiteBoard extends StatefulWidget {
-  final void Function() onStartDrawing;
+  final void Function([PointerDownEvent? down]) onStartDrawing;
   final void Function(PointerMoveEvent event) onDrawing;
   final void Function(PointerUpEvent event) onEndDrawing;
   final void Function(Matrix4 data) onViewportChange;
@@ -797,10 +817,11 @@ class _WhiteBoardState extends State<_WhiteBoard> {
   @override
   void didUpdateWidget(_WhiteBoard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // 지우개 모드로 전환되면 캐시를 무효화
-    if (oldWidget.penType != widget.penType &&
-        (widget.penType == PenType.penEraser ||
-            widget.penType == PenType.strokeEraser)) {
+    // A whole-stroke deletion needs the original vectors. Partial erasures
+    // are applied directly to the cached ink, never to the background.
+    if ((oldWidget.penType != widget.penType &&
+            widget.penType == PenType.strokeEraser) ||
+        (widget.userDrawingData.length > 1 && cachedStrokesImage != null)) {
       _invalidateCache();
     }
   }
@@ -905,11 +926,11 @@ class _WhiteBoardState extends State<_WhiteBoard> {
                       widget.controller.activeDrawingPointerId == event.pointer;
                   if (!isActiveDrawingPointer) return;
                   if (!widget.controller.isStylusMode) {
-                    widget.onStartDrawing();
+                    widget.onStartDrawing(event);
                   } else {
                     if (event.kind == PointerDeviceKind.invertedStylus ||
                         event.kind == PointerDeviceKind.stylus) {
-                      widget.onStartDrawing();
+                      widget.onStartDrawing(event);
                     }
                   }
                 }
@@ -972,26 +993,13 @@ class _WhiteBoardState extends State<_WhiteBoard> {
                   // 스트로크를 시작한 포인터가 뗄 때만 종료 (다중 터치 시 빈 스트로크/잔상 방지)
                   if (!wasActiveDrawingPointer) return;
 
-                  if (!widget.controller.isStylusMode) {
+                  if (!widget.controller.isStylusMode ||
+                      event.kind == PointerDeviceKind.invertedStylus ||
+                      event.kind == PointerDeviceKind.stylus) {
                     widget.onEndDrawing(event);
-                    // 지우개 모드가 아닐 때만 완성된 스트로크를 이미지로 변환
-                    // 지우개 모드에서는 모든 스트로크를 실시간으로 그려야 하므로 캐싱하지 않음
-                    if (widget.penType != PenType.penEraser &&
-                        widget.penType != PenType.strokeEraser) {
-                      // 이미지 변환 시작 전에 pendingCacheLimitCursor 설정
+                    if (widget.penType != PenType.strokeEraser &&
+                        widget.userDrawingData.length == 1) {
                       _scheduleStrokeCache();
-                    }
-                  } else {
-                    if (event.kind == PointerDeviceKind.invertedStylus ||
-                        event.kind == PointerDeviceKind.stylus) {
-                      widget.onEndDrawing(event);
-                      // 지우개 모드가 아닐 때만 완성된 스트로크를 이미지로 변환
-                      // 지우개 모드에서는 모든 스트로크를 실시간으로 그려야 하므로 캐싱하지 않음
-                      if (widget.penType != PenType.penEraser &&
-                          widget.penType != PenType.strokeEraser) {
-                        // 이미지 변환 시작 전에 pendingCacheLimitCursor 설정
-                        _scheduleStrokeCache();
-                      }
                     }
                   }
                 }
@@ -1025,14 +1033,9 @@ class _WhiteBoardState extends State<_WhiteBoard> {
                           foregroundPainter: _WhiteboardPainter(
                               _makeRealDrawingData(),
                               widget.backgroundImage,
-                              // 지우개 모드일 때는 캐시된 이미지를 사용하지 않음
-                              // 또한 이미지가 유효하지 않으면 null로 전달하여 스트로크를 그리도록 함
-                              (widget.penType == PenType.penEraser ||
-                                      widget.penType == PenType.strokeEraser)
-                                  ? null
-                                  : (_isImageValid(cachedStrokesImage)
-                                      ? cachedStrokesImage
-                                      : null)),
+                              _useCache && _isImageValid(cachedStrokesImage)
+                                  ? cachedStrokesImage
+                                  : null),
                           size: actualSize,
                           child: IgnorePointer(
                             child: Container(
@@ -1052,12 +1055,16 @@ class _WhiteBoardState extends State<_WhiteBoard> {
     });
   }
 
+  // Never flatten several writers into a shared erasable bitmap.
+  bool get _useCache =>
+      widget.penType != PenType.strokeEraser && widget.userDrawingData.length == 1;
+
   Map<String, List<List<DrawingData>>> _makeRealDrawingData() {
     /// limitCursor 이전의 스트로크들만 그리되
     /// limitCursor 이전의 key값이 [deletedStrokes]에 존재한다면
     /// [deletedStrokes]의 value값에 해당하는 index를 지워줍니다.
     /// 완성된 스트로크는 이미지로 캐싱되므로, 현재 그려지는 스트로크만 반환합니다.
-    /// 단, 지우개 모드일 때는 모든 스트로크를 반환하여 지우개가 작동할 수 있도록 합니다.
+    /// 획 지우기 또는 여러 사용자가 그린 경우에는 원본 획을 사용자 별로 반환합니다.
     final Map<String, List<List<DrawingData>>> realDrawingData = {};
 
     /// 유저 별로 그림을 따로 그려줍니다.
@@ -1065,9 +1072,7 @@ class _WhiteBoardState extends State<_WhiteBoard> {
       /// 유저 ID를 먼저 가져옵니다.
       final userID = drawingData.key;
 
-      // 지우개 모드일 때는 모든 스트로크를 반환
-      if (widget.penType == PenType.penEraser ||
-          widget.penType == PenType.strokeEraser) {
+      if (!_useCache) {
         final allStrokes = List<List<DrawingData>>.from(widget
             .userDrawingData[userID]!
             .sublist(0, widget.userLimitCursor[userID]!));
@@ -1201,7 +1206,7 @@ class _WhiteBoardState extends State<_WhiteBoard> {
   /// 완성된 스트로크를 이미지로 변환하여 캐싱합니다.
   /// 이렇게 하면 많은 스트로크가 있어도 성능 저하를 방지할 수 있습니다.
   Future<void> _cacheCompletedStrokes() async {
-    if (!mounted || _whiteboardSize == null) return;
+    if (!mounted || _whiteboardSize == null || !_useCache) return;
     final generation = _cacheGeneration;
 
     // CustomPaint의 실제 크기 사용
@@ -1300,63 +1305,8 @@ class _WhiteBoardState extends State<_WhiteBoard> {
     // 고해상도 캔버스로 스케일링
     canvas.scale(devicePixelRatio, devicePixelRatio);
 
-    // 기존 캐시된 이미지가 있으면 먼저 그리기
-    // 이미지가 dispose되었는지 확인 후에만 paint
-    if (cachedStrokesImage != null && _isImageValid(cachedStrokesImage)) {
-      paintImage(
-        canvas: canvas,
-        rect: Offset.zero & size,
-        image: cachedStrokesImage!,
-        alignment: Alignment.topLeft,
-        fit: BoxFit.fill, // 전체 영역을 채우도록 수정
-        filterQuality: FilterQuality.none, // 선명도 유지
-      );
-    }
-
-    // 새로운 완성된 스트로크 그리기
-    canvas.saveLayer(Offset.zero & size, Paint());
-    for (final drawingData in completedStrokes.values) {
-      for (final stroke in drawingData) {
-        if (stroke.isEmpty) {
-          continue;
-        }
-        final strokePaint = Paint()
-          ..color = stroke.first.penType != PenType.highlighter
-              ? stroke.first.color
-              : stroke.first.color.withValues(alpha: 0.5)
-          ..strokeCap = stroke.first.penType == PenType.pen
-              ? StrokeCap.round
-              : StrokeCap.square
-          ..style = PaintingStyle.fill
-          ..strokeWidth = stroke.first.strokeWidth
-          ..isAntiAlias = true; // 안티앨리어싱으로 선명도 향상
-
-        if (stroke.first.penType == PenType.penEraser) {
-          strokePaint.blendMode = BlendMode.clear;
-          strokePaint.style = PaintingStyle.stroke;
-        }
-
-        // [SMOOTH-CURVE-20261208-01] 좌표 사이가 멀면 곡선 위의 점을 채운 뒤 외곽선을 만든다(폰 판서 꺾임).
-        final points = getStroke(
-          densifyStrokePoints(
-            stroke.map((e) => e.point).toList(),
-            spacing: math.max(1.5, stroke.first.strokeWidth * 0.75),
-          ),
-          options: StrokeOptions(
-            size: stroke.first.strokeWidth,
-            thinning: stroke.first.penType == PenType.pen ? 0.5 : 0.0,
-          ),
-        );
-        if (points.isEmpty) continue;
-        // [SMOOTH-CURVE-20261208-01] 외곽선 점들을 실제 곡선으로 잇는다(예전 코드는 제어점이 직선 위에 있어 꺾였다).
-        final path = strokeOutlinePath(
-          [for (final p in points) Offset(p.dx, p.dy)],
-          stroke.first.strokeWidth,
-        );
-        canvas.drawPath(path, strokePaint);
-      }
-    }
-    canvas.restore();
+    _paintInk(canvas, size, completedStrokes,
+        _isImageValid(cachedStrokesImage) ? cachedStrokesImage : null);
 
     // 이미지로 변환 (고해상도)
     final picture = recorder.endRecording();
@@ -1372,7 +1322,7 @@ class _WhiteBoardState extends State<_WhiteBoard> {
       picture.dispose();
 
       // 이미지 변환 후에도 위젯이 여전히 마운트되어 있는지 확인
-      if (!mounted || generation != _cacheGeneration) {
+      if (!mounted || generation != _cacheGeneration || !_useCache) {
         image.dispose();
         return;
       }
@@ -1470,69 +1420,92 @@ class _WhiteboardPainter extends CustomPainter {
       );
     }
 
-    // 캐시된 완성된 스트로크 이미지 그리기
-    // 이미지가 dispose되었는지 확인 후에만 paint
-    if (cachedStrokesImage != null && _isImageValid(cachedStrokesImage)) {
-      paintImage(
-        canvas: canvas,
-        rect: Offset.zero & size,
-        image: cachedStrokesImage!,
-        alignment: Alignment.topLeft,
-        fit: BoxFit.fill, // 전체 영역을 채우도록 수정
-        filterQuality: FilterQuality.none, // 선명도 유지 (고해상도 이미지이므로)
-      );
-    }
-
-    // 현재 그려지는 스트로크만 실시간으로 그리기
-    canvas.saveLayer(Offset.zero & size, Paint());
-    for (final drawingData in userDrawingData.values) {
-      for (final stroke in drawingData) {
-        if (stroke.isEmpty) {
-          continue;
-        }
-        final paint = Paint()
-          ..color = stroke.first.penType != PenType.highlighter
-              ? stroke.first.color
-              : stroke.first.color.withValues(alpha: 0.5)
-          ..strokeCap = stroke.first.penType == PenType.pen
-              ? StrokeCap.round
-              : StrokeCap.square
-          ..style = PaintingStyle.fill
-          ..strokeWidth = stroke.first.strokeWidth
-          ..isAntiAlias = true; // 안티앨리어싱으로 선명도 향상
-
-        if (stroke.first.penType == PenType.penEraser) {
-          paint.blendMode = BlendMode.clear;
-          paint.style = PaintingStyle.stroke;
-        }
-
-        // [SMOOTH-CURVE-20261208-01] 좌표 사이가 멀면 곡선 위의 점을 채운 뒤 외곽선을 만든다(폰 판서 꺾임).
-        final points = getStroke(
-          densifyStrokePoints(
-            stroke.map((e) => e.point).toList(),
-            spacing: math.max(1.5, stroke.first.strokeWidth * 0.75),
-          ),
-          options: StrokeOptions(
-            size: stroke.first.strokeWidth,
-            thinning: stroke.first.penType == PenType.pen ? 0.5 : 0.0,
-          ),
-        );
-        // 외곽선이 비면 이 획만 건너뛴다(예전 코드는 return 으로 남은 획을 모두 그리지 않았다).
-        if (points.isEmpty) continue;
-        // [SMOOTH-CURVE-20261208-01] 외곽선 점들을 실제 곡선으로 잇는다.
-        final path = strokeOutlinePath(
-          [for (final p in points) Offset(p.dx, p.dy)],
-          stroke.first.strokeWidth,
-        );
-        canvas.drawPath(path, paint);
-      }
-    }
-
-    canvas.restore();
+    _paintInk(canvas, size, userDrawingData,
+        _isImageValid(cachedStrokesImage) ? cachedStrokesImage : null);
   }
 
   @override
   bool shouldRepaint(covariant _WhiteboardPainter oldDelegate) {
     return true;
+  }
+}
+
+/// The document is already painted. Each writer gets a separate ink layer.
+/// The idle cache and the live preview use exactly the same composition.
+void _paintInk(Canvas canvas, Size size,
+    Map<String, List<List<DrawingData>>> byWriter, ui.Image? cachedInk) {
+  for (final strokes in byWriter.values) {
+    if (strokes.isEmpty && cachedInk == null) continue;
+    canvas.saveLayer(Offset.zero & size, Paint());
+    if (cachedInk != null && byWriter.length == 1) {
+      paintImage(
+        canvas: canvas,
+        rect: Offset.zero & size,
+        image: cachedInk,
+        alignment: Alignment.topLeft,
+        fit: BoxFit.fill,
+        filterQuality: FilterQuality.none,
+      );
+    }
+    for (final stroke in strokes) {
+      if (stroke.isEmpty) continue;
+      final first = stroke.first;
+      if (first.penType == PenType.penEraser) {
+        _erasePath(canvas, stroke);
+        continue;
+      }
+      final paint = Paint()
+        ..color = first.penType != PenType.highlighter
+            ? first.color
+            : first.color.withValues(alpha: 0.5)
+        ..strokeCap = first.penType == PenType.pen
+            ? StrokeCap.round
+            : StrokeCap.square
+        ..style = PaintingStyle.fill
+        ..strokeWidth = first.strokeWidth
+        ..isAntiAlias = true;
+      final points = getStroke(
+        densifyStrokePoints(
+          stroke.map((e) => e.point).toList(),
+          spacing: math.max(1.5, first.strokeWidth * 0.75),
+        ),
+        options: StrokeOptions(
+          size: first.strokeWidth,
+          thinning: first.penType == PenType.pen ? 0.5 : 0.0,
+        ),
+      );
+      if (points.isEmpty) continue;
+      final path = strokeOutlinePath(
+        [for (final p in points) Offset(p.dx, p.dy)],
+        first.strokeWidth,
+      );
+      canvas.drawPath(path, paint);
+    }
+    canvas.restore();
+  }
+}
+
+/// Use the recorded centre line and diameter. Stroking a pen outline instead
+/// would erase outside the intended area and could leave ink in the middle.
+void _erasePath(Canvas canvas, List<DrawingData> stroke) {
+  final start = stroke.first.point;
+  final width = stroke.first.strokeWidth;
+  final paint = Paint()
+    ..blendMode = BlendMode.clear
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round
+    ..strokeWidth = width;
+  final path = Path()..moveTo(start.x, start.y);
+  var moved = false;
+  for (final data in stroke.skip(1)) {
+    final point = data.point;
+    if (point.x != start.x || point.y != start.y) moved = true;
+    path.lineTo(point.x, point.y);
+  }
+  if (moved) {
+    paint.style = PaintingStyle.stroke;
+    canvas.drawPath(path, paint);
+  } else {
+    canvas.drawCircle(Offset(start.x, start.y), width / 2, paint);
   }
 }

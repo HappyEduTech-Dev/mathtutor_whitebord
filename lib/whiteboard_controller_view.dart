@@ -23,6 +23,8 @@ class WhiteboardControllerView extends ConsumerStatefulWidget {
   final void Function(Color color) onColorSelected;
   final Color selectedColor;
   final PenType penType;
+  final PenType drawingTool;
+  final double eraserWidth;
   final VoidCallback onTapRedo;
   final bool isUndoable;
   final bool isRedoable;
@@ -63,6 +65,8 @@ class WhiteboardControllerView extends ConsumerStatefulWidget {
       required this.canLoadImage,
       required this.selectedColor,
       required this.penType,
+      this.drawingTool = PenType.pen,
+      this.eraserWidth = 16,
       required this.onTapRedo,
       required this.isUndoable,
       required this.isRedoable,
@@ -124,58 +128,46 @@ class _WhiteboardControllerState
                         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          // if (widget.canLoadImage)
-                          //  Expanded(
-                          //     child: InkWell(
-                          //       onTap: () {
-                          //         // Show modal bottom sheet to choose camera or gallery
-                          //         showModalBottomSheet(
-                          //           context: context,
-                          //           backgroundColor: Colors.transparent,
-                          //           builder: (context) =>
-                          //               MediaSourceSelectionBottomSheet(
-                          //                   onImageSelected: widget.onLoadImage),
-                          //         );
-                          //       },
-                          //       child: SvgPicture.asset(
-                          //         'assets/file.svg',
-                          //         package: 'math_tutor_whiteboard',
-                          //       ),
-                          //     ),
-                          //   ),
                           Expanded(
                             child: GestureDetector(
+                              key: const ValueKey('drawing-tool'),
                               behavior: HitTestBehavior.opaque,
-                              child: _toolButtonBuilder(),
-                              onTapUp: (detail) => showToolSelectionPopup(
-                                  context, detail.globalPosition),
-                            ),
-                          ),
-                          Expanded(
-                            child: InkWell(
-                              onTap: widget.onTapClear,
-                              child: SvgPicture.asset(
-                                'assets/clear_all.svg',
-                                package: 'math_tutor_whiteboard',
+                              onTapUp: (detail) {
+                                if (_erasing) {
+                                  widget.onPenSelected(widget.drawingTool);
+                                } else {
+                                  showToolSelectionPopup(
+                                      context, detail.globalPosition);
+                                }
+                              },
+                              child: Semantics(
+                                label: _erasing ? '필기 도구로 돌아가기' : '필기 도구 설정',
+                                button: true,
+                                child: SizedBox(
+                                  height: 48,
+                                  child: Center(child: _toolButtonBuilder()),
+                                ),
                               ),
                             ),
                           ),
+                          _eraserButton(partial: true),
+                          _eraserButton(partial: false),
                           Expanded(
-                            child: InkWell(
-                              onTap: widget.onTapUndo,
-                              child: Icon(Icons.undo,
-                                  color: widget.isUndoable
-                                      ? Colors.black
-                                      : Colors.grey),
+                            child: IconButton(
+                              key: const ValueKey('undo-ink'),
+                              tooltip: '실행 취소',
+                              padding: EdgeInsets.zero,
+                              onPressed: widget.isUndoable ? widget.onTapUndo : null,
+                              icon: const Icon(Icons.undo),
                             ),
                           ),
                           Expanded(
-                            child: InkWell(
-                              onTap: widget.onTapRedo,
-                              child: Icon(Icons.redo,
-                                  color: widget.isRedoable
-                                      ? Colors.black
-                                      : Colors.grey),
+                            child: IconButton(
+                              key: const ValueKey('redo-ink'),
+                              tooltip: '다시 실행',
+                              padding: EdgeInsets.zero,
+                              onPressed: widget.isRedoable ? widget.onTapRedo : null,
+                              icon: const Icon(Icons.redo),
                             ),
                           ),
                         ],
@@ -250,8 +242,69 @@ class _WhiteboardControllerState
     );
   }
 
-  StatelessWidget _toolButtonBuilder() {
-    switch (widget.penType) {
+  bool get _erasing => widget.penType == PenType.penEraser;
+
+  Widget _eraserButton({required bool partial}) {
+    final selected = partial && _erasing;
+    final label = partial ? '부분 지우개' : '전체 지우기';
+    final color = selected ? Colors.white : const Color(0xff282828);
+    return Expanded(
+      child: Semantics(
+        button: true,
+        selected: partial ? selected : null,
+        label: label,
+        hint: partial ? '길게 누르면 지우개 크기를 조절합니다' : null,
+        child: GestureDetector(
+          key: ValueKey(partial ? 'partial-eraser' : 'clear-all'),
+          behavior: HitTestBehavior.opaque,
+          onTap: partial ? widget.onTapEraser : widget.onTapClear,
+          onLongPressStart: partial
+              ? (detail) {
+                  if (!_erasing) widget.onTapEraser();
+                  showToolSelectionPopup(context, detail.globalPosition,
+                      initialTool: PenType.penEraser);
+                }
+              : null,
+          child: Container(
+            height: 48,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              color: selected ? const Color(0xff135dd8) : Colors.transparent,
+            ),
+            child: ExcludeSemantics(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SvgPicture.asset(
+                      partial ? 'assets/eraser.svg' : 'assets/clear_all.svg',
+                      package: 'math_tutor_whiteboard',
+                      width: 28,
+                      height: 28,
+                      colorFilter: partial
+                          ? ColorFilter.mode(color, BlendMode.srcIn)
+                          : null,
+                    ),
+                    Text(partial ? '부분' : '전체',
+                        style: TextStyle(
+                            color: color,
+                            height: 1.15,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _toolButtonBuilder() {
+    switch (_erasing ? widget.drawingTool : widget.penType) {
       case PenType.highlighter:
         return FaIcon(FontAwesomeIcons.highlighter,
             color: widget.selectedColor, size: 20);
@@ -269,14 +322,16 @@ class _WhiteboardControllerState
     }
   }
 
-  Future showToolSelectionPopup(BuildContext context, Offset position) {
+  Future showToolSelectionPopup(BuildContext context, Offset position,
+      {PenType? initialTool}) {
     return Navigator.of(context).push(PageRouteBuilder(
       opaque: false,
       pageBuilder: (context, animation, secondaryAnimation) {
         return ToolSelectionPopup(
-          initialTool: widget.penType,
+          initialTool: initialTool ?? widget.penType,
           onColorChanged: widget.onColorSelected,
           initialWidth: widget.strokeWidth,
+          initialEraserWidth: widget.eraserWidth,
           onStrokeWidthChanged: widget.onStrokeWidthChanged,
           initialColor: widget.selectedColor,
           onToolChanged: widget.onPenSelected,
